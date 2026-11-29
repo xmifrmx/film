@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
-"""Film RSS üretici (TMDB API): Türkiye'de vizyondaki ve yakında vizyona girecek filmler.
+"""Film RSS üretici (TMDB API + yapay zekâ): Türkiye'de vizyondaki ve yakında vizyona girecek filmler.
 
-Her film için RSS'e tam makale girer: afiş, fragman (YouTube), film bilgileri, konu ve oyuncular.
-Puan, buton, yorum gibi alanlar hiç alınmaz.
+Her film için RSS'e tam makale girer: tam genişlikte kapak görseli, TMDB puanı, film bilgileri, ÖZGÜN konu özeti,
+editoryal yorum, fragman (YouTube) ve oyuncular (üçerli sıra, büyük fotoğraflı).
+Özgün metinler (Auto projesi gibi) GitHub Models'in ücretsiz Llama modelleriyle yazılır; her metin yayından önce
+doğrulanır (kaynakta olmayan isim/sayı/iddia, TMDB metninden kopya, Türkçe dışı dil, markdown/HTML kalıntısı reddedilir).
+Yapay zekâ erişilemezse ya da metin doğrulamadan geçmezse film birkaç çalışma boyunca beklenir; hâlâ olmuyorsa
+yalnızca TMDB verisinden derlenen güvenli bir makale yayınlanır ve sonraki çalışmalarda özgün metinle yenilenir.
 
 * Yalnızca rss.xml üretilir (sitemap / feed / makale sayfası yok).
 * Aynı film (TMDB kimliği) bir daha asla üretilmez; kayıt data/index.json içindedir (Actions önbelleği).
 * Konusu kısa/afişi yok filmler atlanır ve sonraki çalışmalarda (en fazla MAX_SKIP_ATTEMPTS kez) yeniden denenir.
-* Fragmanı ya da oyuncu listesi henüz yoksa makale yine yayınlanır, RECHECK_DAYS gün boyunca aynı kimlikle tamamlanır.
+* Fragmanı, oyuncu listesi ya da özgün metni henüz yoksa makale yine yayınlanır, RECHECK_DAYS gün boyunca aynı kimlikle tamamlanır.
 * Makale biçimi (BUILD_VERSION) ya da VIDEO_MODE değişirse son CONTENT_KEEP_DAYS gündeki makaleler aynı kimlikle bir kez yeniden derlenir.
 
 Gerekli ortam değişkeni: TMDB_API_KEY (v3 anahtarı ya da v4 "API Read Access Token").
+Özgün metin için: AI_API_KEY (Actions'ta yerleşik github.token; ek yedekler: GROQ_API_KEY, OPENROUTER_API_KEY).
+Hiçbiri yoksa makaleler yalnızca TMDB verisinden derlenir (eski davranış).
 """
 from __future__ import annotations
 
@@ -37,6 +43,13 @@ def _int(name, default):
         return default
 
 
+def _float(name, default):
+    try:
+        return float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+
+
 SITE_URL = (os.environ.get("SITE_URL") or "https://xmifrmx.github.io/makale").rstrip("/")
 SITE_ROOT = os.environ.get("SITE_ROOT", ".")
 SITE_TITLE = "Sinema Rehberi – Vizyondaki ve Yakında Gelen Filmler"
@@ -58,7 +71,18 @@ MAX_SKIP_ATTEMPTS = _int("MAX_SKIP_ATTEMPTS", 6)
 RECHECK_DAYS = _int("RECHECK_DAYS", 7)               # eksik (fragman/oyuncu) makaleler için geriye bakış
 CONTENT_KEEP_DAYS = _int("CONTENT_KEEP_DAYS", 30)    # makale HTML dosyaları bu kadar gün saklanır
 VIDEO_MODE = (os.environ.get("VIDEO_MODE") or "iframe").strip().lower()   # iframe | thumb (iframe'i silen okuyucular için)
-BUILD_VERSION = 2          # makale HTML biçimi sürümü; artmışsa eski makaleler aynı kimlikle bir kez yeniden derlenir
+REBUILD_PER_RUN = _int("REBUILD_PER_RUN", 10)        # bir çalışmada en fazla yeniden derlenen eski makale (API/AI kotası korunur)
+MIN_VOTES = _int("MIN_VOTES", 10)                    # bundan az oyu olan filmde puan gösterilmez ("henüz yeterli oy yok")
+AI_BASE = (os.environ.get("AI_BASE_URL") or "https://models.github.ai/inference").rstrip("/")
+AI_MODELS = tuple(x.strip() for x in (os.environ.get("AI_MODELS") or
+                  "meta/Llama-3.3-70B-Instruct,meta/Llama-4-Maverick-17B-128E-Instruct-FP8,"
+                  "meta/Llama-4-Scout-17B-16E-Instruct").split(",") if x.strip())
+AI_TEMPERATURE = _float("AI_TEMPERATURE", 0.6)
+AI_MAX_TOKENS = _int("AI_MAX_TOKENS", 2600)
+AI_TIMEOUT = _int("AI_TIMEOUT", 120)
+AI_REVISIONS = _int("AI_REVISIONS", 2)               # doğrulamadan geçmeyen metin için en fazla yeniden yazım
+AI_MAX_CALLS = _int("AI_MAX_CALLS", 40)              # bir çalışmada en fazla yapay zekâ isteği
+BUILD_VERSION = 4          # makale HTML biçimi sürümü; artmışsa eski makaleler aynı kimlikle bir kez yeniden derlenir
 IMG = "https://image.tmdb.org/t/p"
 
 COUNTRIES = {
@@ -196,108 +220,540 @@ def _people(d, jobs, limit):
     return names[:limit]
 
 
+# ----------------------------------------------------------------------------- yapay zekâ (özgün metin)
+class AiError(RuntimeError):
+    """Model yanıtı kullanılamaz (boş, kesik, geçersiz JSON). İçerik hatası: yeniden yazdırılır."""
+
+
+class AiInfraError(AiError):
+    """Servis erişilemiyor / yetkisiz / kota bitti: o sağlayıcı bu çalışmada devre dışı bırakılır."""
+
+
+def ai_providers(env=None):
+    env = os.environ if env is None else env
+    out = []
+    key = (env.get("AI_API_KEY") or "").strip()
+    if key:
+        out += [{"name": m, "base": AI_BASE, "model": m, "key": key} for m in AI_MODELS]
+    if (env.get("GROQ_API_KEY") or "").strip():
+        out.append({"name": "groq", "base": "https://api.groq.com/openai/v1", "model": "llama-3.3-70b-versatile",
+                    "key": env["GROQ_API_KEY"].strip()})
+    if (env.get("OPENROUTER_API_KEY") or "").strip():
+        out.append({"name": "openrouter", "base": "https://openrouter.ai/api/v1",
+                    "model": "meta-llama/llama-3.3-70b-instruct:free", "key": env["OPENROUTER_API_KEY"].strip()})
+    return out
+
+
+class Ai:
+    """OpenAI uyumlu sohbet istemcisi (yalnızca standart kütüphane) + sağlayıcı zinciri.
+
+    Bir sağlayıcı altyapı hatası verirse (401/403/404/400, 429 kota, 5xx, ağ) bu çalışma boyunca devre dışı kalır ve
+    sıradaki denenir. Kesilmiş/boş yanıt AiError'dır (aynı sağlayıcıyla yeniden denenebilir).
+    """
+
+    def __init__(self, providers, opener=None, sleep=time.sleep, max_calls=None, log=print):
+        self.providers, self.dead, self.calls = list(providers), set(), 0
+        self.open, self.sleep, self.log = opener or urllib.request.urlopen, sleep, log
+        self.max_calls = AI_MAX_CALLS if max_calls is None else max_calls
+        self.model = ""
+
+    @property
+    def available(self):
+        return self.calls < self.max_calls and any(i not in self.dead for i in range(len(self.providers)))
+
+    def complete(self, system, user):
+        last = None
+        for i, p in enumerate(self.providers):
+            if i in self.dead:
+                continue
+            if self.calls >= self.max_calls:
+                break
+            try:
+                text = self._call(p, system, user)
+                self.model = p["model"]
+                return text
+            except AiInfraError as e:
+                self.dead.add(i)
+                last = e
+                self.log(f"::warning::yapay zekâ sağlayıcısı devre dışı ({p['name']}): {str(e)[:160]}")
+        raise AiInfraError(f"kullanılabilir yapay zekâ sağlayıcısı kalmadı: {last}" if last else "yapay zekâ isteği sınırına ulaşıldı")
+
+    def _call(self, p, system, user):
+        payload = json.dumps({"model": p["model"], "temperature": AI_TEMPERATURE, "max_tokens": AI_MAX_TOKENS,
+                              "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}).encode()
+        headers = {"Content-Type": "application/json", "Accept": "application/json",
+                   "Authorization": "Bearer " + p["key"], "User-Agent": USER_AGENT}
+        last = None
+        for n in range(3):
+            self.calls += 1
+            try:
+                req = urllib.request.Request(p["base"] + "/chat/completions", data=payload, headers=headers, method="POST")
+                with self.open(req, timeout=AI_TIMEOUT) as r:
+                    d = json.loads(r.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                if e.code == 429:
+                    wait = _retry_after(e)
+                    if wait is not None and wait <= 20 and n < 2:      # kısa dakika sınırı: bekle ve yeniden dene
+                        self.sleep(wait + 1)
+                        continue
+                    raise AiInfraError(f"HTTP 429 (kota/istek sınırı) {p['name']}")
+                if e.code in (500, 502, 503, 504):
+                    last = f"HTTP {e.code}"
+                    self.sleep(2 * (n + 1))
+                    continue
+                raise AiInfraError(f"HTTP {e.code} {p['name']}")
+            except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+                last = str(e)
+                self.sleep(2 * (n + 1))
+                continue
+            ch = (d.get("choices") or [{}])[0]
+            text = ((ch.get("message") or {}).get("content") or "").strip()
+            if ch.get("finish_reason") == "length":
+                raise AiError("yanıt token sınırında kesildi")
+            if not text:
+                raise AiError("model boş yanıt döndürdü")
+            return text
+        raise AiInfraError(f"yanıt alınamadı ({last}) {p['name']}")
+
+
+def extract_json(text):
+    """Metindeki ilk dengeli JSON nesnesi (``` çitlerini ve ön/son açıklamaları tolere eder)."""
+    t = re.sub(r"^```(?:json)?\s*|\s*```$", "", (text or "").strip(), flags=re.I)
+    start = t.find("{")
+    if start < 0:
+        raise AiError("yanıtta JSON nesnesi yok")
+    depth, in_str, esc_ = 0, False, False
+    for i in range(start, len(t)):
+        c = t[i]
+        if in_str:
+            if esc_:
+                esc_ = False
+            elif c == "\\":
+                esc_ = True
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    obj = json.loads(t[start:i + 1])
+                except ValueError as e:
+                    raise AiError(f"geçersiz JSON: {e}")
+                if not isinstance(obj, dict):
+                    raise AiError("JSON bir nesne değil")
+                return obj
+    raise AiError("JSON tamamlanmamış")
+
+
+AI_SYSTEM = """Sen deneyimli bir Türkçe sinema editörüsün. Sana verilen FİLM VERİLERİNDEN yararlanarak tamamen özgün, akıcı ve şık bir film tanıtım yazısı hazırlarsın. Kurallar:
+
+1. YALNIZCA verilen verilerdeki bilgileri kullan. Verilerde olmayan olay, kişi, tarih, sayı, ödül, gişe/bütçe bilgisi, seri/uyarlama/devam filmi bilgisi ekleme; kendi belleğinden bilgi tamamlama. Emin değilsen yazma.
+2. Metinde özel isim olarak YALNIZCA verilen film, kişi, rol ve ülke adları geçebilir. Başka kişi, film ya da marka adı yazma. Verilmeyen sayı ve yıl yazma; süre ve puanı verildiği gibi kullan, türetme yapma.
+3. SPOILER YOK: finali, ölümleri, sürpriz dönüşleri anlatma. Konu özetini filmin kurulumuyla sınırla.
+4. TMDB'deki resmî konu özetini KOPYALAMA. Art arda 6 kelimeden uzun ifadeyi ondan alma; bilgiyi kendi cümlelerinle, farklı cümle yapılarıyla anlat.
+5. Kusursuz, doğal Türkçe. Cümle uzunlukları çeşitli olsun. Kalıp giriş, "sonuç olarak/özetle/kısacası", "Bu yazıda", "Elbette", abartılı reklam dili ("mutlaka izleyin", "kaçırmayın"), dolgu ve tekrar YASAK. Yapay zekâ olduğuna dair hiçbir ifade yazma.
+6. Yorum bölümü açıklayıcı olsun: filmin türüne özgü atmosferi, ele aldığı temaları, anlatım tonunu, kadronun ve yönetmenin filmdeki yerini, hangi izleyiciye hitap ettiğini verilere dayanarak değerlendir. Puan yalnızca verilmişse ve yalnızca verildiği gibi anılabilir.
+7. Metinlerde bağlantı, URL, HTML, markdown (#, *, **), madde işareti karakteri ya da emoji kullanma.
+
+Çıktın YALNIZCA tek bir JSON nesnesi olsun; öncesinde/sonrasında açıklama ve markdown çiti yok."""
+
+AI_SCHEMA = """{
+  "lead": "giriş paragrafı: filmi merak uyandıran özgün 2 cümleyle tanıt (130-380 karakter)",
+  "synopsis": ["özgün konu özeti, 2 paragraf, spoiler'sız; her paragraf en az 100 karakter"],
+  "review": ["editoryal yorum, 3 paragraf: (1) atmosfer ve temalar, (2) yönetmen ve kadro, (3) anlatım tonu ve beklentiler; her paragraf en az 150 karakter"],
+  "highlights": ["3-4 kısa 'öne çıkan' maddesi (her biri 20-120 karakter, nokta ile bitmesin)"],
+  "audience": "bu film kimlere hitap ediyor? 1-2 cümle (60-300 karakter)",
+  "meta": "RSS açıklaması: filmi anlatan özgün tek cümle (80-155 karakter)"
+}"""
+
+_TR_WORDS = ("ve", "bir", "bu", "için", "ile", "olarak", "da", "de", "daha", "gibi", "çok", "ama")
+_TR_DAYS = ("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")
+_NAME_OK = {"türkiye", "türk", "türkçe", "tmdb", "youtube", "hollywood", "avrupa", "amerika", "amerikan", "fransız",
+            "ingiliz", "alman", "italyan", "japon", "kore", "ispanyol"}
+_BANNED = re.compile(r"bu yazıda|bu makalede|aşağıda|sonuç olarak|özetle|kısacası|elbette|tabii ki|yapay zek|dil modeli|"
+                     r"mutlaka izle|kaçırmayın|kesinlikle izle|izlemeye değer mi", re.I)
+_UNSOURCED = ("oscar", "altın küre", "bafta", "cannes", "ödül", "gişe", "hasılat", "bütçe", "milyon", "milyar", "rekor",
+              "uyarlama", "uyarlan", "devam filmi", "serinin", "romanından", "çizgi roman", "gerçek olaylar", "gerçek bir hikâye")
+_CAP = re.compile(r"(?<![\wçğıöşüÇĞİÖŞÜ'’])[A-ZÇĞİÖŞÜ][\wçğıöşüÇĞİÖŞÜâîû]*")
+
+
+def tlower(s):
+    return (s or "").replace("İ", "i").replace("I", "ı").lower()
+
+
+def words(s):
+    return re.findall(r"[\wçğıöşü]+", tlower(s))
+
+
+def longest_run(a, b):
+    """İki kelime listesinde en uzun ortak art arda dizinin uzunluğu."""
+    best, prev = 0, [0] * (len(b) + 1)
+    for x in a:
+        cur = [0] * (len(b) + 1)
+        for j, y in enumerate(b, 1):
+            if x == y:
+                cur[j] = prev[j - 1] + 1
+                best = max(best, cur[j])
+        prev = cur
+    return best
+
+
+def unsupported_names(text, blob):
+    """Cümle başında olmayan büyük harfli sözcüklerden (özel isim) kaynak verilerde geçmeyenler."""
+    known = set(words(blob)) | _NAME_OK | {tlower(x) for x in AYLAR + list(_TR_DAYS)}
+    bad = []
+    for sent in re.split(r"(?<=[.!?…])\s+|\n+", text):
+        m0 = re.search(r"[^\W\d_]", sent)
+        if not m0:
+            continue
+        for m in _CAP.finditer(sent):
+            if m.start() == m0.start():
+                continue
+            t = tlower(m.group(0))
+            if t not in known and m.group(0) not in bad:
+                bad.append(m.group(0))
+    return bad
+
+
+def _paras(v):
+    if isinstance(v, str):
+        v = re.split(r"\n\s*\n", v)
+    if not isinstance(v, list):
+        return []
+    return [" ".join(x.split()) for x in v if isinstance(x, str) and x.strip()]
+
+
+def ai_validate(obj, facts):
+    """-> (temiz metin sözlüğü | None, sorun listesi). Boş sorun listesi = yayına uygun."""
+    p = []
+    c = {"lead": " ".join(str(obj.get("lead") or "").split()),
+         "synopsis": _paras(obj.get("synopsis")), "review": _paras(obj.get("review")),
+         "highlights": [" ".join(x.split()).rstrip(" .") for x in (obj.get("highlights") or []) if isinstance(x, str) and x.strip()]
+         if isinstance(obj.get("highlights"), list) else [],
+         "audience": " ".join(str(obj.get("audience") or "").split()),
+         "meta": " ".join(str(obj.get("meta") or "").split())}
+    if not 100 <= len(c["lead"]) <= 420:
+        p.append(f"lead uzunluğu {len(c['lead'])} (100-420 olmalı)")
+    if not 1 <= len(c["synopsis"]) <= 3 or sum(map(len, c["synopsis"])) < 280 or min(map(len, c["synopsis"] or [0])) < 80:
+        p.append("synopsis: 1-3 paragraf, toplam en az 280 karakter, her paragraf en az 80 karakter olmalı")
+    if not 2 <= len(c["review"]) <= 4 or sum(map(len, c["review"])) < 450 or min(map(len, c["review"] or [0])) < 120:
+        p.append("review: 2-4 paragraf, toplam en az 450 karakter, her paragraf en az 120 karakter olmalı")
+    if not 3 <= len(c["highlights"]) <= 5 or any(not 15 <= len(x) <= 140 for x in c["highlights"]):
+        p.append("highlights: 3-5 madde, her biri 15-140 karakter olmalı")
+    if not 50 <= len(c["audience"]) <= 340:
+        p.append("audience 50-340 karakter olmalı")
+    if not 60 <= len(c["meta"]) <= 220:
+        p.append("meta 60-220 karakter olmalı")
+    allt = "\n".join([c["lead"], c["audience"], c["meta"]] + c["synopsis"] + c["review"] + c["highlights"])
+    if p:
+        return None, p
+    blob = facts["blob"]
+    if re.search(r"https?://|www\.|<[a-z/!]|\*\*|^\s*#|[\u2022\U0001F300-\U0001FAFF]", allt, re.M):
+        p.append("metinde URL, HTML, markdown ya da emoji var")
+    m = _BANNED.search(allt)
+    if m:
+        p.append(f"yasak ifade: '{m.group(0)}'")
+    lw = words(allt)
+    if sum(lw.count(w) for w in _TR_WORDS) < max(6, len(lw) // 40):
+        p.append("metin Türkçe görünmüyor")
+    src = words(facts["overview"] + " " + facts["tagline"])
+    run = longest_run(lw, src)
+    if run > 7:
+        p.append(f"TMDB metninden {run} kelimelik art arda kopya var (en fazla 7)")
+    known_nums = set(re.findall(r"\d+(?:[.,]\d+)?", blob))
+    nums = [n for n in re.findall(r"\d+(?:[.,]\d+)?", allt) if n not in known_nums and n.replace(",", ".") not in known_nums]
+    if nums:
+        p.append("verilerde olmayan sayı: " + ", ".join(dict.fromkeys(nums)))
+    lowblob = tlower(blob)
+    un = [w for w in _UNSOURCED if w in tlower(allt) and w not in lowblob]
+    if un:
+        p.append("verilerde olmayan iddia konusu: " + ", ".join(un))
+    names = unsupported_names(allt, blob)
+    if names:
+        p.append("verilerde olmayan özel isim: " + ", ".join(names[:6]))
+    if p:
+        return None, p
+    c["meta"] = shorten(c["meta"])
+    return c, []
+
+
+def ai_user_prompt(facts, feedback=""):
+    f = facts
+    lines = [f"Ad: {f['title']}"]
+    if f["orig"]:
+        lines.append(f"Özgün ad: {f['orig']}")
+    for lbl, val in (("Yıl", f["year"]), ("Vizyon tarihi (Türkiye)", f["rel_txt"]), ("Süre", f["runtime"]),
+                     ("Türler", ", ".join(f["genres"])), ("Yapımcı ülke", ", ".join(f["countries"])),
+                     ("Slogan", f["tagline"]), ("Yönetmen", ", ".join(f["directors"])), ("Senaryo", ", ".join(f["writers"]))):
+        if val:
+            lines.append(f"{lbl}: {val}")
+    if f["cast"]:
+        lines.append("Oyuncular (rol): " + "; ".join(f"{c['name']}" + (f" ({c['role']})" if c["role"] else "") for c in f["cast"][:8]))
+    lines.append("TMDB izleyici puanı: " + (f"{f['score_txt']} / 10 ({f['votes_txt']} oy)" if f["score"] else "yok (puan yazma)"))
+    lines.append("")
+    lines.append("RESMÎ KONU ÖZETİ (yalnızca anlamı için kullan, cümlelerini kopyalama):\n" + f["overview"])
+    names = [f["title"], f["orig"]] + f["directors"] + f["writers"] + [c["name"] for c in f["cast"]] + \
+            [c["role"] for c in f["cast"] if c["role"]] + f["countries"]
+    out = ("FİLM VERİLERİ (tek kaynağın budur)\n" + "\n".join(lines) +
+           "\n\nMetinde geçebilecek özel isimler: " + "; ".join(dict.fromkeys(n for n in names if n)) +
+           "\n\nÇıktı şeması (YALNIZCA bu JSON):\n" + AI_SCHEMA)
+    if feedback:
+        out += "\n\nÖNCEKİ DENEME REDDEDİLDİ. Şu sorunları gider: " + feedback
+    return out
+
+
+def ai_write(ai, facts, log=print):
+    """Özgün metin sözlüğü ya da None (yapay zekâ yok/erişilemiyor/doğrulamadan geçmedi)."""
+    if not ai:
+        return None
+    feedback = ""
+    for attempt in range(AI_REVISIONS + 1):
+        if not ai.available:
+            return None
+        try:
+            obj = extract_json(ai.complete(AI_SYSTEM, ai_user_prompt(facts, feedback)))
+        except AiInfraError as e:
+            log(f"::warning::yapay zekâ erişilemiyor: {str(e)[:160]}")
+            return None
+        except AiError as e:
+            feedback = str(e)
+            continue
+        clean, problems = ai_validate(obj, facts)
+        if clean:
+            clean["model"] = ai.model
+            return clean
+        feedback = "; ".join(problems[:6])
+        log(f"  metin reddedildi ({attempt + 1}. deneme): {feedback[:200]}")
+    return None
+
+
 # ----------------------------------------------------------------------------- makale
-def build_article(d, kind, now, keep=None):
-    """TMDB film ayrıntısından (rec, body) üretir. Uygun değilse (None, neden) döner."""
-    mid = d.get("id")
+def join_tr(items):
+    items = [x for x in items if x]
+    return items[0] if len(items) == 1 else (", ".join(items[:-1]) + " ve " + items[-1] if items else "")
+
+
+def num_tr(n):
+    return f"{n:,}".replace(",", ".")
+
+
+def film_facts(d, kind, now):
+    """TMDB ayrıntısından makale/yapay zekâ için temiz veri sözlüğü."""
     title = " ".join((d.get("title") or "").split())
-    if not mid or not title:
-        return None, "bos_ad"
+    orig = " ".join((d.get("original_title") or "").split())
     raw = (d.get("overview") or "").replace("\r", "")
     paras = [" ".join(p.split()) for p in re.split(r"\n\s*\n", raw) if p.strip()]
-    overview = " ".join(paras)
-    if len(overview) < MIN_OVERVIEW_CHARS:
+    rel = release_date(d)
+    cast = sorted((d.get("credits") or {}).get("cast", []), key=lambda c: c.get("order", 999))
+    cast = [{"name": c["name"].strip(), "role": (c.get("character") or "").strip(), "pic": c.get("profile_path")}
+            for c in cast if (c.get("name") or "").strip()][:CAST_LIMIT]
+    try:
+        avg, votes = float(d.get("vote_average") or 0), int(d.get("vote_count") or 0)
+    except (TypeError, ValueError):
+        avg, votes = 0.0, 0
+    score = round(avg, 1) if votes >= MIN_VOTES and avg > 0 else None
+    f = {"mid": d.get("id"), "title": title, "orig": orig if orig and orig != title else "", "paras": paras,
+         "overview": " ".join(paras), "tagline": " ".join((d.get("tagline") or "").split()),
+         "year": (d.get("release_date") or rel or "")[:4], "rel_iso": rel, "rel_txt": tr_date(rel),
+         "runtime": tr_runtime(d.get("runtime")), "minutes": d.get("runtime") or "",
+         "genres": [g["name"] for g in d.get("genres") or [] if g.get("name")],
+         "countries": [COUNTRIES.get(c.get("name"), c.get("name")) for c in d.get("production_countries") or [] if c.get("name")],
+         "directors": _people(d, ("Director",), 3), "writers": _people(d, ("Screenplay", "Writer"), 3), "cast": cast,
+         "score": score, "votes": votes, "score_txt": f"{score:.1f}".replace(".", ",") if score else "",
+         "votes_txt": num_tr(votes)}
+    blob_parts = [title, orig, f["overview"], f["tagline"], f["year"], f["rel_txt"], f["runtime"], str(f["minutes"]), "10",
+                  " ".join(f["genres"]), " ".join(f["countries"]), " ".join(f["directors"]), " ".join(f["writers"]),
+                  " ".join(c["name"] + " " + c["role"] for c in cast)]
+    if score:
+        blob_parts += [f["score_txt"], f"{score:.1f}", f["votes_txt"], str(votes)]
+    f["blob"] = " ".join(x for x in blob_parts if x)
+    return f
+
+
+def fallback_text(f, now):
+    """Yapay zekâ olmadan yalnızca TMDB verisinden güvenli metin (isimlere ek getirilmez)."""
+    g = tlower(join_tr(f["genres"]))
+    first = f"{f['title']}, " + (f"{g} türünde, " if g else "") + (f"{f['year']} yapımı bir film." if f["year"] else "bir film.")
+    cast = join_tr([c["name"] for c in f["cast"][:3]])
+    who = " ".join(x for x in (f"Yönetmen koltuğunda {join_tr(f['directors'])} var." if f["directors"] else "",
+                               f"Kadroda {cast} gibi isimler yer alıyor." if cast else "") if x)
+    when = ""
+    if f["rel_iso"] and f["rel_txt"]:
+        when = f"Film {f['rel_txt']} tarihinde vizyona " + ("girecek." if f["rel_iso"] > now.strftime("%Y-%m-%d") else "girdi.")
+    extra = " ".join(x for x in (when, f"Süresi {f['runtime']}." if f["runtime"] else "",
+                                 f"TMDB izleyicileri filme 10 üzerinden {f['score_txt']} puan verdi ({f['votes_txt']} oy)." if f["score"] else "") if x)
+    review = [x for x in (who, extra) if x]
+    return {"lead": first, "synopsis": f["paras"], "review": review, "highlights": [], "audience": "",
+            "meta": shorten(f["overview"])}
+
+
+def stars(score):
+    n = max(0, min(10, int(round(score))))
+    return "★" * n + "☆" * (10 - n)
+
+
+def score_label(score):
+    return "Çok Beğenildi" if score >= 7.5 else "Beğenildi" if score >= 6.5 else "Karışık" if score >= 5.5 else "Düşük Puan"
+
+
+def cast_grid(cast, cols=3):
+    """Oyuncular: üçerli sıra. Her grup için fotoğraf satırı + ad/rol satırı (fotoğraflar ad uzunluğundan etkilenmez)."""
+    rows = []
+    for i in range(0, len(cast), cols):
+        chunk = cast[i:i + cols]
+        pics, names = [], []
+        for c in chunk:
+            name, role = esc(c["name"]), esc(c["role"])
+            pics.append((f'<img alt="{name}" height="315" src="{IMG}/h632{c["pic"]}" width="210" '
+                         'style="max-width: 100%; height: auto; border-radius: 10px;" />') if c["pic"]
+                        else '<span style="font-size: 64px;">🎭</span>')
+            names.append(f"<b>{name}</b>" + (f'<br /><i style="color: #5a6b94;">{role}</i>' if role else ""))
+        pad = cols - len(chunk)
+        pics += ["&nbsp;"] * pad
+        names += ["&nbsp;"] * pad
+        cell = 'align="center" valign="top" style="width: 33%; padding: 8px 6px; text-align: center;"'
+        rows.append("<tr>" + "".join(f"<td {cell}>{x}</td>" for x in pics) + "</tr>")
+        rows.append("<tr>" + "".join(f"<td {cell}>{x}</td>" for x in names) + "</tr>")
+    return ('<table border="0" cellpadding="0" cellspacing="0" style="width: 100%; table-layout: fixed;"><tbody>\n'
+            + "\n".join(rows) + "\n</tbody></table>")
+
+
+def build_article(d, kind, now, keep=None, ai=None, final=True, text=None, log=print):
+    """TMDB film ayrıntısından (rec, body) üretir. Uygun değilse (None, neden) döner.
+
+    ai: yapay zekâ istemcisi (None = yapılandırılmamış, güvenli TMDB metni kullanılır).
+    final: False iken yapay zekâ metni alınamazsa makale yayınlanmaz ((None, "ai_yok") döner; sonra yeniden denenir).
+    text: önceden üretilmiş özgün metin (yeniden derlemede yapay zekâ çağrılmaz).
+    """
+    f = film_facts(d, kind, now)
+    mid, title = f["mid"], f["title"]
+    if not mid or not title:
+        return None, "bos_ad"
+    if len(f["overview"]) < MIN_OVERVIEW_CHARS:
         return None, "konu_kisa"
-    poster = d.get("poster_path")
+    poster, back = d.get("poster_path"), d.get("backdrop_path")
     if not poster:
         return None, "afis_yok"
 
-    t, gaps = esc(title), []
+    gaps = []
+    if text is None and ai is not None:
+        text = ai_write(ai, f, log)
+        if text is None:
+            if keep is not None or not final:
+                return None, "ai_yok"          # yenilemede eski içerik korunur; yeni filmde sonra yeniden denenir
+            gaps.append("yorum")
+    if text is None:
+        text = fallback_text(f, now)
+        ai_made = False
+    else:
+        ai_made = True
+
+    t = esc(title)
     link = f"https://www.themoviedb.org/movie/{mid}"
-    out = [f'<div class="separator" style="clear: both; text-align: center; margin-bottom: 1em;">'
-           f'<a href="{IMG}/original{poster}" rel="noopener" target="_blank">'
-           f'<img alt="{t} afişi" border="0" height="750" src="{IMG}/w500{poster}" '
-           f'style="max-width: 100%; height: auto;" width="500" /></a></div>']
-
-    tag = " ".join((d.get("tagline") or "").split())
+    hero_src = f"{IMG}/w1280{back}" if back else f"{IMG}/w780{poster}"
+    hero_dim = (1280, 720) if back else (780, 1170)
+    out = [f'<div class="separator" style="clear: both; text-align: center; margin-bottom: 1.2em;">'
+           f'<a href="{IMG}/original{back or poster}" rel="noopener" target="_blank">'
+           f'<img alt="{t}{" filminden bir kare" if back else " afişi"}" border="0" height="{hero_dim[1]}" src="{hero_src}" '
+           f'style="max-width: 100%; height: auto; border-radius: 12px; box-shadow: 0 6px 22px rgba(11, 63, 192, .25);" '
+           f'width="{hero_dim[0]}" /></a></div>']
+    out.append(f'<p style="font-size: 1.12em; line-height: 1.65;"><b>{esc(text["lead"], quote=False)}</b></p>')
+    tag = f["tagline"]
     if tag:
-        out.append(f"<p><i>{esc(tag, quote=False)}</i></p>")
+        out.append(f"<blockquote><p><i>{esc(tag, quote=False)}</i></p></blockquote>")
 
-    # --- fragman (Konusu bölümünün içine gömülür)
-    video = ""
+    # --- TMDB puanı
+    if f["score"]:
+        out.append('<p style="text-align: center; font-size: 1.25em; margin: 1em 0;">'
+                   f'<b style="color: #f5a623; letter-spacing: 2px;">{stars(f["score"])}</b><br />'
+                   f'<b style="font-size: 1.5em; color: #0b3fc0;">{f["score_txt"]} / 10</b><br />'
+                   f'<small>TMDB izleyici puanı · {f["votes_txt"]} oy · {score_label(f["score"])}</small></p>')
+    else:
+        out.append('<p style="text-align: center; margin: 1em 0;"><b>TMDB Puanı:</b> Henüz yeterli oy yok</p>')
+
+    # --- film bilgileri (afiş solda, bilgiler sağda)
+    facts_txt = " • ".join(x for x in (f["year"], f["runtime"], ", ".join(f["countries"][:2])) if x)
+    rows = [("Tür", ", ".join(f["genres"])), ("Künye", facts_txt), ("Vizyon Tarihi", f["rel_txt"]),
+            ("TMDB Puanı", f"{f['score_txt']} / 10 ({f['votes_txt']} oy)" if f["score"] else "Henüz yeterli oy yok")]
+    if f["orig"]:
+        rows.append(("Diğer Adı", f["orig"]))
+    rows += [("Yönetmen", ", ".join(f["directors"])), ("Senarist", ", ".join(f["writers"]))]
+    rows = [(a, b) for a, b in rows if b]
+    out.append(f"<h2>{t} Film Bilgileri</h2>")
+    trs = []
+    for i, (lbl, val) in enumerate(rows):
+        pic = ""
+        if i == 0 and back:
+            pic = (f'<td rowspan="{len(rows)}" valign="top" style="width: 38%; padding: 6px 14px 6px 0;">'
+                   f'<a href="{IMG}/original{poster}" rel="noopener" target="_blank">'
+                   f'<img alt="{t} afişi" height="390" src="{IMG}/w500{poster}" width="260" '
+                   'style="max-width: 100%; height: auto; border-radius: 10px;" /></a></td>')
+        trs.append(f'<tr>{pic}<td valign="top" style="padding: 6px 8px;"><b>{lbl}</b></td>'
+                   f'<td valign="top" style="padding: 6px 8px;">{esc(val, quote=False)}</td></tr>')
+    out.append('<table border="0" cellpadding="0" cellspacing="0" style="width: 100%;"><tbody>\n' + "\n".join(trs) + "\n</tbody></table>")
+
+    # --- konu (özgün özet) + fragman
+    out.append(f"<h2>{t} Konusu</h2>")
+    out += [f"<p>{esc(p, quote=False)}</p>" for p in text["synopsis"]]
     tr = pick_trailer(d)
     if tr:
         k = tr["key"]
         watch = f"https://www.youtube.com/watch?v={k}"
-        if VIDEO_MODE == "thumb":        # iframe'i silen okuyucular için: tıklanabilir önizleme görseli
+        if VIDEO_MODE == "thumb":        # iframe'i silen okuyucular için: tıklanabilir önizleme görseli + bağlantı
             video = (f'<p style="text-align: center;"><a href="{watch}" rel="noopener" target="_blank">'
                      f'<img alt="{t} fragmanını izle" height="360" src="https://img.youtube.com/vi/{k}/hqdefault.jpg" '
-                     f'style="max-width: 100%; height: auto;" width="480" /></a></p>')
-        else:
-            video = (f'<div class="separator" style="clear: both; text-align: center;">'
+                     f'style="max-width: 100%; height: auto; border-radius: 10px;" width="480" /></a></p>')
+            video += (f'<p style="text-align: center;"><a href="{watch}" rel="noopener" target="_blank">'
+                      f'{t} fragmanını YouTube\'da izle</a></p>')
+        else:                            # gömülü YouTube oynatıcı (16:9, her ekran genişliğine uyar); bağlantı metni eklenmez
+            video = ('<div class="separator" style="clear: both; text-align: center; margin: 14px 0;">'
+                     '<div style="position: relative; padding-bottom: 56.25%; height: 0; overflow: hidden; max-width: 100%;">'
                      f'<iframe allowfullscreen="allowfullscreen" frameborder="0" height="394" loading="lazy" '
-                     f'src="https://www.youtube.com/embed/{k}" title="{t} fragmanı" width="700"></iframe></div>')
-        video += (f'<p style="text-align: center;"><a href="{watch}" rel="noopener" target="_blank">'
-                  f'{t} fragmanını YouTube\'da izle</a></p>')
+                     f'src="https://www.youtube.com/embed/{k}?rel=0" '
+                     'style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0;" '
+                     f'title="{t} fragmanı" width="700"></iframe></div></div>')
+        out.append(video)
     else:
         gaps.append("fragman")
 
-    # --- film bilgileri
-    year = (d.get("release_date") or "")[:4]
-    countries = [COUNTRIES.get(c.get("name"), c.get("name")) for c in d.get("production_countries") or [] if c.get("name")]
-    genres = [g["name"] for g in d.get("genres") or [] if g.get("name")]
-    facts = " • ".join(x for x in (year, tr_runtime(d.get("runtime")), ", ".join(countries[:2])) if x)
-    rows = [("Tür", ", ".join(genres)), ("Künye", facts), ("Vizyon Tarihi", tr_date(release_date(d)))]
-    orig = " ".join((d.get("original_title") or "").split())
-    if orig and orig != title:
-        rows.append(("Diğer Adı", orig))
-    rows += [("Yönetmen", ", ".join(_people(d, ("Director",), 3))),
-             ("Senarist", ", ".join(_people(d, ("Screenplay", "Writer"), 3)))]
-    out.append(f"<h2>{t} Film Bilgileri</h2>")
-    out.append("<p>" + "<br />".join(f"<b>{lbl}:</b> {esc(val, quote=False)}" for lbl, val in rows if val) + "</p>")
+    # --- yorum (özgün değerlendirme)
+    if text["review"]:
+        out.append(f"<h2>{t} Hakkında Yorum</h2>" if ai_made else f"<h2>{t} Hakkında Kısa Bilgi</h2>")
+        out += [f"<p>{esc(p, quote=False)}</p>" for p in text["review"]]
+    if text["highlights"]:
+        out.append("<h3>Öne Çıkanlar</h3>\n<ul>\n" + "\n".join(f"<li>{esc(x, quote=False)}</li>" for x in text["highlights"]) + "\n</ul>")
+    if text["audience"]:
+        out.append(f"<h3>Kimler İzlemeli?</h3>\n<p>{esc(text['audience'], quote=False)}</p>")
 
-    # --- konu
-    out.append(f"<h2>{t} Konusu</h2>")
-    out += [f"<p>{esc(p, quote=False)}</p>" for p in paras]
-    if video:
-        out.append(video)
-
-    # --- oyuncular
-    cast = sorted((d.get("credits") or {}).get("cast", []), key=lambda c: c.get("order", 999))
-    cast = [c for c in cast if (c.get("name") or "").strip()][:CAST_LIMIT]
+    # --- oyuncular (üçerli sıra)
     out.append(f"<h2>{t} Oyuncuları</h2>")
-    if cast:
-        cards = []
-        for c in cast:
-            name, role = esc(c["name"].strip()), esc((c.get("character") or "").strip())
-            pic = (f'<img alt="{name}" height="180" src="{IMG}/w185{c["profile_path"]}" width="120" '
-                   f'style="border-radius: 6px; max-width: 100%; height: auto;" />' if c.get("profile_path") else
-                   '<span style="display: block; width: 120px; height: 180px; margin: 0 auto; '
-                   'background: #e6e6e6; border-radius: 6px;"></span>')
-            cards.append('<div style="display: inline-block; width: 120px; margin: 0 8px 14px 0; '
-                         f'vertical-align: top; text-align: center;">{pic}<br /><b>{name}</b>'
-                         + (f'<br /><span style="color: #666;">{role}</span>' if role else "") + "</div>")
-        out.append("<div>" + "".join(cards) + "</div>")
+    if f["cast"]:
+        out.append("<p>Kadronun ilk sıralarında yer alan oyuncular ve canlandırdıkları karakterler:</p>")
+        out.append(cast_grid(f["cast"]))
     else:
         gaps.append("oyuncu")
         out.append("<p>Oyuncu bilgisi henüz yayınlanmadı.</p>")
 
-    out.append(f'<p><small>Film verileri <a href="{link}" rel="noopener" target="_blank">TMDB</a> kaynaklıdır. '
-               'Bu içerik TMDB API\'sini kullanır, ancak TMDB tarafından onaylanmamış veya sertifikalandırılmamıştır.'
-               '</small></p>')
     body = "\n".join(out) + "\n"
 
     stamp = lambda dt: dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-    title_out = f"{title} Filmi: Fragman, Konu ve Oyuncular"
+    long_title = f"{title} ({f['year']}) Filmi: Konusu, Oyuncuları ve Puanı" if f["year"] else f"{title} Filmi: Konusu, Oyuncuları ve Puanı"
     rec = {
         "id": f"film-{mid}", "tmdb_id": mid, "kind": kind, "v": BUILD_VERSION, "vm": VIDEO_MODE,
         "pub": stamp(now), "date": now.strftime("%Y-%m-%d"),
-        "title": title_out if len(title_out) <= 110 else title,
-        "link": link, "description": shorten(overview), "gaps": gaps,
-        "categories": ["Film", LIST_LABEL.get(kind, "Film")] + genres,
-        "image": {"url": f"{IMG}/w500{poster}", "width": 500, "height": 750},
+        "title": long_title if len(long_title) <= 110 else title,
+        "link": link, "description": text["meta"], "gaps": gaps,
+        "categories": ["Film", LIST_LABEL.get(kind, "Film")] + f["genres"],
+        "image": {"url": hero_src, "width": hero_dim[0], "height": hero_dim[1]},
+        "thumb": {"url": f"{IMG}/w500{poster}", "width": 500, "height": 750},
         "content_file": f"data/content/{mid}.html",
     }
+    if ai_made:
+        rec["text"] = text
     if keep:                                         # eksik tamamlamada kimlik ve yayın zamanı değişmez
         rec.update(id=keep["id"], pub=keep["pub"], date=keep["date"])
         rec["updated"] = stamp(now)
@@ -335,6 +791,8 @@ def build_rss(records, contents, now):
             f"{cats}"
             f"      <description>{escape(xml_clean(r['description']))}</description>\n"
             f"      <media:content url={quoteattr(img['url'])} medium=\"image\" width=\"{img['width']}\" height=\"{img['height']}\" />\n"
+            + (f"      <media:thumbnail url={quoteattr(r['thumb']['url'])} width=\"{r['thumb']['width']}\" height=\"{r['thumb']['height']}\" />\n"
+               if r.get("thumb") else "") +
             f"      <content:encoded>{cdata(body)}</content:encoded>\n"
             "    </item>\n")
     return (
@@ -453,13 +911,26 @@ def collect(api, log):
     return out, ok, errors
 
 
-def run(root=None, api=None, now=None, limit=None, log=print):
+_AUTO = object()
+
+
+def make_ai(log=print):
+    providers = ai_providers()
+    if not providers:
+        log("::notice::AI_API_KEY tanımlı değil: makaleler yalnızca TMDB verisinden derlenecek (özgün metin yok)")
+        return None
+    return Ai(providers, log=log)
+
+
+def run(root=None, api=None, now=None, limit=None, log=print, ai=_AUTO):
     root = root or SITE_ROOT
     now = (now or datetime.now(timezone.utc)).replace(microsecond=0)
     api = api or Api(TMDB_API_KEY)
+    ai = make_ai(log) if ai is _AUTO else ai
     data = store_load(root, log)
     arts, skips = data["articles"], data["skips"]
     known = {a["tmdb_id"] for a in arts}
+    bootstrap = not arts                                   # ilk çalışmada rss.xml mutlaka oluşsun (beklemeden)
 
     cands, lists_ok, errors = collect(api, log)
     todo = [(m, k) for m, k in cands if m not in known and skips.get(str(m), {}).get("n", 0) < MAX_SKIP_ATTEMPTS]
@@ -468,7 +939,7 @@ def run(root=None, api=None, now=None, limit=None, log=print):
         todo = todo[:cap]
     log(f"aday: {len(cands)} | zaten yayımlanmış: {sum(1 for m, _ in cands if m in known)} | işlenecek: {len(todo)}")
 
-    new, streak, first = [], 0, True
+    new, streak, first, held = [], 0, True, 0
     for mid, kind in todo:
         try:
             d = api.movie_detail(mid)
@@ -481,9 +952,17 @@ def run(root=None, api=None, now=None, limit=None, log=print):
                 break
             continue
         streak = 0
-        rec, extra = build_article(d, kind, now + timedelta(seconds=len(new)))
+        n = skips.get(str(mid), {}).get("n", 0)
+        calls0 = ai.calls if ai else 0
+        rec, extra = build_article(d, kind, now + timedelta(seconds=len(new)), ai=ai,
+                                   final=bootstrap or n >= MAX_SKIP_ATTEMPTS - 1, log=log)
         if rec is None:
-            skips[str(mid)] = {"n": skips.get(str(mid), {}).get("n", 0) + 1, "r": extra}
+            if extra == "ai_yok" and ai and ai.calls == calls0:
+                held += 1                                  # yapay zekâ hiç denenemedi (kota/erişim yok): deneme hakkı yanmaz
+                log(f"- beklemede (yapay zekâ kullanılamıyor): {d.get('title') or mid}")
+                continue
+            skips[str(mid)] = {"n": n + 1, "r": extra}
+            held += extra == "ai_yok"
             log(f"- atlandı ({extra}): {d.get('title') or mid}")
             continue
         write_text(os.path.join(root, rec["content_file"]), extra)
@@ -494,24 +973,27 @@ def run(root=None, api=None, now=None, limit=None, log=print):
         first = False
         log(f"+ {rec['title']}" + (f"  eksik={rec['gaps']}" if rec["gaps"] else ""))
 
-    # (1) fragman / oyuncu sonradan gelen filmleri, (2) biçimi eskimiş (BUILD_VERSION / VIDEO_MODE değişmiş)
-    # makaleleri aynı kimlik ve yayın zamanıyla yeniden derle
+    # (1) fragman / oyuncu / özgün metin sonradan gelen filmleri, (2) biçimi eskimiş (BUILD_VERSION / VIDEO_MODE değişmiş)
+    # makaleleri aynı kimlik ve yayın zamanıyla yeniden derle (en yeniden başlayarak, çalışma başına en fazla REBUILD_PER_RUN)
     gap_floor = (now - timedelta(days=RECHECK_DAYS)).strftime("%Y-%m-%d")
     fmt_floor = (now - timedelta(days=CONTENT_KEEP_DAYS)).strftime("%Y-%m-%d")
-    fresh, updated = {r["id"] for r in new}, 0
-    for r in arts:
-        if r["id"] in fresh:
+    fresh, updated, budget = {r["id"] for r in new}, 0, REBUILD_PER_RUN
+    for r in sorted(arts, key=lambda a: a["pub"], reverse=True):
+        if r["id"] in fresh or budget <= 0:
             continue
         fmt_stale = r.get("v", 0) < BUILD_VERSION or r.get("vm") != VIDEO_MODE
         need_gap = bool(r.get("gaps")) and r["date"] >= gap_floor
         if not (need_gap or (fmt_stale and r["date"] >= fmt_floor)):
             continue
+        if need_gap and set(r["gaps"]) == {"yorum"} and not (ai and ai.available) and not fmt_stale:
+            continue                                       # yalnızca özgün metin eksik ve yapay zekâ yok: boşuna API çağrısı yapma
+        budget -= 1
         try:
             d = api.movie_detail(r["tmdb_id"])
         except TmdbError as e:
             log(f"::warning::yeniden derleme için film alınamadı ({r['tmdb_id']}): {e}")
             continue
-        rec, extra = build_article(d, r.get("kind", "now_playing"), now, keep=r)
+        rec, extra = build_article(d, r.get("kind", "now_playing"), now, keep=r, ai=ai, text=r.get("text"), log=log)
         if rec is None or len(rec["gaps"]) > len(r.get("gaps") or []):
             continue                                       # yeni derleme daha eksik: eski içerik korunur
         if not fmt_stale and len(rec["gaps"]) == len(r.get("gaps") or []):
@@ -533,20 +1015,25 @@ def run(root=None, api=None, now=None, limit=None, log=print):
 
     in_feed = write_feed(root, arts, now, log)
     store_save(root, data)
-    log(f"ÖZET yeni={len(new)} tamamlanan={updated} rss_öğe={in_feed} toplam_kayıt={len(arts)} "
-        f"bekleyen_atlanan={sum(1 for v in skips.values() if v.get('n', 0) < MAX_SKIP_ATTEMPTS)}")
-    return {"new": len(new), "updated": updated, "in_feed": in_feed, "errors": errors, "lists_ok": lists_ok}
+    log(f"ÖZET yeni={len(new)} tamamlanan={updated} rss_öğe={in_feed} toplam_kayıt={len(arts)} beklemede={held} "
+        f"ai_istek={ai.calls if ai else 0} bekleyen_atlanan={sum(1 for v in skips.values() if v.get('n', 0) < MAX_SKIP_ATTEMPTS)}")
+    return {"new": len(new), "updated": updated, "in_feed": in_feed, "errors": errors, "lists_ok": lists_ok, "held": held}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="TMDB tabanlı film RSS üretici")
     ap.add_argument("--root", default=SITE_ROOT)
     ap.add_argument("--count", type=int, help="bir çalışmada en fazla yeni film (boş/0 = sınırsız)")
+    ap.add_argument("--no-ai", action="store_true", help="yapay zekâ kullanma (yalnızca TMDB verisi)")
     a = ap.parse_args(argv)
     if not TMDB_API_KEY:
         print("::error::TMDB_API_KEY tanımlı değil. Settings → Secrets and variables → Actions → New repository secret")
         return 2
-    res = run(root=a.root, limit=a.count)
+    try:
+        res = run(root=a.root, limit=a.count, ai=None if a.no_ai else _AUTO)
+    except StoreError as e:
+        print(f"::error::{e}")
+        return 1
     if res["lists_ok"] == 0:
         print("::error::Film listeleri alınamadı: " + "; ".join(res["errors"] or ["bilinmeyen hata"]))
         return 1
