@@ -9,6 +9,10 @@ on:
       count:
         description: "Bu çalışmada en fazla yeni film (boş = sınırsız)"
         required: false
+      reset:
+        description: "Eski RSS içeriklerinin TAMAMINI sil ve güncel biçimle sıfırdan kur (yalnızca bir kez işaretleyin)"
+        type: boolean
+        default: false
 
 # Depoya hiçbir şey yazılmaz; yalnızca rss.xml GitHub Pages'e dağıtılır.
 permissions:
@@ -67,10 +71,12 @@ jobs:
         id: gen
         env:
           IN_COUNT: ${{ inputs.count }}
+          IN_RESET: ${{ inputs.reset }}
         run: |
           mkdir -p data/content
           args=()
           [ -n "$IN_COUNT" ] && args+=(--count "$IN_COUNT")
+          [ "$IN_RESET" = "true" ] && args+=(--reset)
           python filmrss.py "${args[@]}"
 
       - name: Durumu önbelleğe kaydet
