@@ -31,6 +31,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from xml.sax.saxutils import escape, quoteattr
@@ -85,7 +86,7 @@ AI_MAX_CALLS = _int("AI_MAX_CALLS", 40)              # bir çalışmada en fazla
 AI_HOLD_RUNS = _int("AI_HOLD_RUNS", 2)               # yapay zekâ metni alınamayan yeni film en fazla bu kadar çalışma bekler; sonra güvenli makale yayınlanır
 SEO_TITLE_MAX = _int("SEO_TITLE_MAX", 60)            # Yoast SEO başlık uzunluğu (karakter)
 HOOK_MIN = 14                                        # başlık kancası en az bu kadar karakter olmalı, sığmıyorsa başlık yalnızca film adı olur
-BUILD_VERSION = 5          # makale HTML biçimi sürümü; artmışsa eski makaleler aynı kimlikle bir kez yeniden derlenir
+BUILD_VERSION = 6          # makale HTML biçimi sürümü; artmışsa eski makaleler aynı kimlikle bir kez yeniden derlenir
 IMG = "https://image.tmdb.org/t/p"
 
 COUNTRIES = {
@@ -619,21 +620,165 @@ def film_facts(d, kind, now):
     return f
 
 
+# --- Yapay zekâsız editoryal metin: tür sözlüğü + verilerden derlenen, filme özgü, yanlış bilgi içermeyen şablonlar -----------------
+# Her cümle ya TMDB verisinden (ad, tür, süre, tarih, kadro, puan) ya da türün genel özelliğinden gelir. Filmin içeriği hakkında
+# izlenmeden kesin hüküm verilmez. Özel isimlere Türkçe ek getirilmez ("X yönetmenliğinde", "Y karakterini X canlandırıyor").
+GENRE_TR = {   # tür: (anlatım tarzı, genel tür özelliği cümlesi, hedef kitle)
+    "Aksiyon": ("tempolu ve hareketli bir anlatım", "Aksiyon türündeki yapımlar genellikle tempolu sahneler ve hareketli bir anlatımla öne çıkar.", "aksiyon severler"),
+    "Macera": ("keşif ve yolculuk duygusu taşıyan bir anlatım", "Macera türü, keşif ve yolculuk duygusunu merkeze alan hikâyeleriyle bilinir.", "macera filmlerinden hoşlananlar"),
+    "Animasyon": ("görsel hayal gücünü öne çıkaran bir anlatım", "Animasyon yapımları, görsel hayal gücünü ve renkli bir dünya kurgusunu öne çıkarır.", "animasyon severler"),
+    "Komedi": ("hafif tonlu, güldürü ağırlıklı bir anlatım", "Komedi türündeki yapımlar genellikle hafif tonlu ve güldürü ağırlıklı bir anlatımla izleyiciyle buluşur.", "komediyi sevenler"),
+    "Suç": ("suç dünyasının gerilimini işleyen bir atmosfer", "Suç türü, kurallarla çatışan karakterleri ve gerilimli bir atmosferi ön plana çıkarır.", "suç ve polisiye meraklıları"),
+    "Belgesel": ("gerçek olaylara ve gözleme dayalı bir anlatım", "Belgesel türü, gerçek olaylara ve gözleme dayalı bir anlatım sunar.", "belgesel meraklıları"),
+    "Dram": ("duygusal derinliği ön plana çıkaran bir anlatım", "Dram türündeki yapımlar duygusal derinliği ve karakterlerin iç dünyasını ön plana çıkarır.", "dramatik hikâyeleri sevenler"),
+    "Aile": ("herkesin izleyebileceği sıcak bir ton", "Aile filmleri, her yaştan izleyiciye hitap eden sıcak bir tonla tanınır.", "aileyle birlikte film izlemek isteyenler"),
+    "Fantastik": ("hayal gücüne yaslanan bir dünya kurgusu", "Fantastik türü, hayal gücüne yaslanan dünyalar ve olağanüstü unsurlarla ilerler.", "fantastik evrenleri sevenler"),
+    "Tarih": ("geçmişin atmosferini yansıtan bir anlatım", "Tarih türü, geçmişin atmosferini ve dönemin koşullarını perdeye taşır.", "tarih meraklıları"),
+    "Korku": ("ürperti ve gerilim üzerine kurulu bir atmosfer", "Korku türü, ürperti ve gerilim üzerine kurulu bir atmosferle ilerler.", "korku filmi severler"),
+    "Müzik": ("müziğin eşlik ettiği bir anlatım", "Müzik temalı yapımlarda şarkılar ve performanslar anlatımın önemli bir parçasıdır.", "müzik temalı filmleri sevenler"),
+    "Gizem": ("merak ve sır perdesi üzerine kurulu bir anlatım", "Gizem türü, merak uyandıran sorular ve çözülmeyi bekleyen sırlar etrafında şekillenir.", "gizem meraklıları"),
+    "Romantik": ("duygusal ve romantik bir ton", "Romantik filmler, duygusal bağlara ve ilişkilere odaklanan bir tonla öne çıkar.", "romantik hikâyeleri sevenler"),
+    "Bilim Kurgu": ("hayal gücü ve teknolojiyle harmanlanan bir kurgu", "Bilim kurgu türü, hayal gücünü teknoloji ve gelecek fikriyle harmanlar.", "bilim kurgu meraklıları"),
+    "Gerilim": ("merak ve gerilim dolu bir anlatım", "Gerilim türü, seyirciyi koltuğa bağlayan bir merak ve gerilim duygusu üzerine kuruludur.", "gerilimi sevenler"),
+    "Savaş": ("savaşın atmosferini yansıtan bir anlatım", "Savaş türü, çatışma ortamının atmosferini ve karakterler üzerindeki etkisini işler.", "savaş sineması takipçileri"),
+    "Vahşi Batı": ("western atmosferi taşıyan bir anlatım", "Vahşi Batı türü, western atmosferini ve o dünyanın kurallarını perdeye taşır.", "western severler"),
+}
+_HOOK_RE = re.compile(r"[a-zçğıöşüâîû]+(?: [a-zçğıöşüâîû]+){2,5}")
+_ROLE_BAD = re.compile(r"[()/\d]|\b(voice|uncredited|archive|self|himself|herself|narrator|additional|extra)\b", re.I)
+
+
+def pick(seed, slot, options):
+    """Aynı film için hep aynı, filmler arasında farklı seçim (yeniden derlemede metin değişmez)."""
+    return options[zlib.crc32(f"{seed}:{slot}".encode()) % len(options)]
+
+
+def _clean_role(r):
+    r = " ".join((r or "").split())
+    return "" if (not r or len(r) > 40 or _ROLE_BAD.search(r)) else r
+
+
+def fallback_hook(f):
+    genres = [g for g in f["genres"] if g in GENRE_TR][:2]
+    if not genres:
+        return ""
+    opts = []
+    for g in (tlower(join_tr(genres)), tlower(genres[0])):
+        tails = ["türünde bir hikâye", "türünde bir yapım", "türünde bir sinema deneyimi"]
+        first = pick(f["mid"], "hook", tails)
+        opts += [f"{g} {first}"] + [f"{g} {t}" for t in tails if t != first] + [f"{g} türünde"]
+    for h in opts:
+        if _HOOK_RE.fullmatch(h) and HOOK_MIN <= len(h) <= f["hook_room"] and "film" not in h:
+            return h
+    return ""
+
+
 def fallback_text(f, now):
-    """Yapay zekâ olmadan yalnızca TMDB verisinden güvenli metin (isimlere ek getirilmez)."""
-    g = tlower(join_tr(f["genres"]))
-    first = f"{f['title']}, " + (f"{g} türünde, " if g else "") + (f"{f['year']} yapımı bir film." if f["year"] else "bir film.")
-    cast = join_tr([c["name"] for c in f["cast"][:3]])
-    who = " ".join(x for x in (f"Yönetmen koltuğunda {join_tr(f['directors'])} var." if f["directors"] else "",
-                               f"Kadroda {cast} gibi isimler yer alıyor." if cast else "") if x)
-    when = ""
-    if f["rel_iso"] and f["rel_txt"]:
-        when = f"Film {f['rel_txt']} tarihinde vizyona " + ("girecek." if f["rel_iso"] > now.strftime("%Y-%m-%d") else "girdi.")
-    extra = " ".join(x for x in (when, f"Süresi {f['runtime']}." if f["runtime"] else "",
-                                 f"TMDB izleyicileri filme 10 üzerinden {f['score_txt']} puan verdi ({f['votes_txt']} oy)." if f["score"] else "") if x)
-    review = [x for x in (who, extra) if x]
-    return {"lead": first, "synopsis": f["paras"], "review": review, "highlights": [], "audience": "", "hook": "",
-            "meta": shorten(f"{f['title']} filmi. {f['overview']}")}
+    """Yapay zekâ olmadan, yalnızca TMDB verisinden filme özgü editoryal metin (konu özeti dışında hepsi derlenir)."""
+    seed, title = f["mid"], f["title"]
+    gl = [g for g in f["genres"] if g in GENRE_TR][:2]
+    gtxt = tlower(join_tr(gl)) if gl else ""
+    upcoming = bool(f["rel_iso"]) and f["rel_iso"] > now.strftime("%Y-%m-%d")
+    when = (f"{f['rel_txt']} tarihinde vizyona " + ("girecek" if upcoming else "girdi")) if f["rel_txt"] and f["rel_iso"] else ""
+    country = next((c for c in f["countries"] if c in COUNTRIES.values()), "")
+    prod = f"{country} yapımı " if country else (f"{f['year']} yapımı " if f["year"] else "")
+    dirs, writers = join_tr(f["directors"]), join_tr(f["writers"])
+    names = [c["name"] for c in f["cast"]]
+    cast3, cast2 = join_tr(names[:3]), join_tr(names[:2])
+    roles = [(_clean_role(c["role"]), c["name"]) for c in f["cast"][:4]]
+    roles = [(r, n) for r, n in roles if r and tlower(r) != tlower(n)][:2]
+
+    # --- giriş
+    kind = f"{gtxt} türünde bir film" if gtxt else "bir film"
+    s1a = f"{title}, {prod}{kind}" + (f"; {when}." if when else ".")
+    s1b = f"{_cap_tr(gtxt)} türündeki {title}, {when}." if (gtxt and when) else s1a
+    s1 = pick(seed, "s1", [s1a, s1b])
+    cast_s = (pick(seed, "s2", [f"Yönetmen koltuğunda {dirs} var; kadroda {cast3} gibi isimler yer alıyor.",
+                                f"{dirs} yönetmenliğindeki yapımın kadrosunda {cast3} yer alıyor."]) if dirs and cast3 else
+              (f"Yönetmen koltuğunda {dirs} var." if dirs else (f"Kadroda {cast3} gibi isimler yer alıyor." if cast3 else "")))
+    tone_s = GENRE_TR[gl[0]][1] if gl else ""
+    lead = " ".join(x for x in (s1, cast_s, tone_s) if x)
+
+    # --- yorum: (1) tür ve atmosfer, (2) yönetmen-kadro, (3) süre-vizyon-puan
+    review = []
+    if gl:
+        tone = GENRE_TR[gl[0]][0]
+        p1 = (f"{title}, {gtxt} türlerini bir araya getirdiği için {tone} arayan izleyiciye hitap ediyor. {GENRE_TR[gl[1]][1]}"
+              if len(gl) == 2 else f"{title}, {gtxt} türünde olduğundan {tone} arayan izleyiciye hitap ediyor.")
+        review.append(p1)
+    who = []
+    if dirs:
+        who.append(f"Yönetmen koltuğunda {dirs} oturuyor.")
+    if writers:
+        who.append(f"Senaryo {writers} imzasını taşıyor.")
+    if len(names) >= 2:
+        who.append(f"Başrollerde {cast2} yer alıyor" + (
+            f"; " + ", ".join(f"{r} karakterini {n}" for r, n in roles) + " canlandırıyor." if roles else "."))
+    elif len(names) == 1:
+        who.append(f"Kadroda {names[0]} yer alıyor.")
+    if who:
+        review.append(" ".join(who))
+    facts_p = []
+    if f["runtime"]:
+        m = int(f["minutes"] or 0)
+        facts_p.append(f"{f['runtime']} süren film, " + ("kısa sayılabilecek bir süreye sahip." if m <= 90 else
+                       "standart bir film uzunluğuna sahip." if m <= 135 else "uzun soluklu bir yapım olarak öne çıkıyor."))
+    if f["score"]:
+        sc = f["score"]
+        read = ("yüksek bir ilgi gördüğünü" if sc >= 7.5 else "olumlu karşılandığını" if sc >= 6.5 else
+                "izleyici arasında karışık yorumlar aldığını" if sc >= 5.5 else "izleyici beklentisini sınırlı karşıladığını")
+        facts_p.append(f"TMDB izleyicileri {f['votes_txt']} oyla filme 10 üzerinden {f['score_txt']} puan verdi; bu puan filmin {read} gösteriyor.")
+    elif upcoming:
+        facts_p.append("Henüz vizyona girmediği için izleyici puanı oluşmadı.")
+    else:
+        facts_p.append("Henüz yeterli sayıda oy olmadığı için izleyici puanı oluşmadı.")
+    review.append(" ".join(facts_p))
+    review = [p for p in review if p]
+
+    # --- öne çıkanlar ve kimler izlemeli
+    hl = []
+    if gl:
+        hl.append(f"Tür: {gtxt}")
+    if dirs:
+        hl.append(f"Yönetmen: {dirs}")
+    if names:
+        hl.append(f"Oyuncular: {join_tr(names[:3])}")
+    if f["runtime"]:
+        hl.append(f"Süre: {f['runtime']}")
+    if f["score"]:
+        hl.append(f"TMDB puanı: {f['score_txt']} / 10")
+    elif f["rel_txt"]:
+        hl.append(f"Vizyon tarihi: {f['rel_txt']}")
+    aud = ""
+    if gl:
+        aud = f"{title}, {join_tr([GENRE_TR[g][2] for g in gl])} için uygun bir seçim."
+        m = int(f["minutes"] or 0)
+        if m and m <= 90:
+            aud += " Kısa süresi, zamanı kısıtlı olanlar için de uygun."
+        elif m >= 150:
+            aud += " Uzun süresi nedeniyle izlemeden önce zaman ayırmakta fayda var."
+
+    # --- meta açıklama (Yoast: 100-155 karakter, film adı içerir)
+    heads = ([f"{title}, {dirs} yönetmenliğinde {gtxt} türünde bir film." if dirs and gtxt else "",
+              f"{title}, {dirs} yönetmenliğinde bir film." if dirs else "",
+              f"{title}, {gtxt} türünde bir film." if gtxt else "", f"{title} filmi."])
+    mids = [f"{cast3} rol alıyor." if cast3 else "", f"{cast2} rol alıyor." if cast2 else "", ""]
+    tails = ["Konusu, oyuncuları ve izleyici puanı bu sayfada.", "Konusu ve oyuncu kadrosu bu sayfada.", "Konusunu ve oyuncularını öğrenin."]
+    meta = ""
+    for h in heads:
+        for m_ in mids:
+            for t_ in tails:
+                cand = " ".join(x for x in (h, m_, t_) if x)
+                if h and 100 <= len(cand) <= 155:
+                    meta = cand
+                    break
+            if meta:
+                break
+        if meta:
+            break
+    if not meta:
+        meta = shorten(f"{title} filmi. {f['overview']}")
+    return {"lead": lead, "synopsis": f["paras"], "review": review, "highlights": hl, "audience": aud,
+            "hook": fallback_hook(f), "meta": meta}
 
 
 _TITLE_SMALL = {"ve", "ile", "de", "da", "ki", "mi", "mı", "mu", "mü", "ya", "veya"}
@@ -757,11 +902,11 @@ def build_article(d, kind, now, keep=None, ai=None, final=True, text=None, log=p
     for i, (lbl, val) in enumerate(rows):
         pic = ""
         if i == 0 and back:
-            pic = (f'<td rowspan="{len(rows)}" valign="top" style="width: 38%; padding: 6px 14px 6px 0;">'
+            pic = (f'<td rowspan="{len(rows)}" valign="top" style="width: 34%; padding: 6px 14px 6px 0;">'
                    f'<a href="{IMG}/original{poster}" rel="noopener" target="_blank">'
                    f'<img alt="{t} afişi" height="390" src="{IMG}/w500{poster}" width="260" '
                    'style="max-width: 100%; height: auto; border-radius: 10px;" /></a></td>')
-        trs.append(f'<tr>{pic}<td valign="top" style="padding: 6px 8px;"><b>{lbl}</b></td>'
+        trs.append(f'<tr>{pic}<td valign="top" style="padding: 6px 8px; white-space: nowrap;"><b>{lbl}</b></td>'
                    f'<td valign="top" style="padding: 6px 8px;">{esc(val, quote=False)}</td></tr>')
     out.append('<table border="0" cellpadding="0" cellspacing="0" style="width: 100%;"><tbody>\n' + "\n".join(trs) + "\n</tbody></table>")
 
@@ -778,20 +923,19 @@ def build_article(d, kind, now, keep=None, ai=None, final=True, text=None, log=p
                      f'style="max-width: 100%; height: auto; border-radius: 10px;" width="480" /></a></p>')
             video += (f'<p style="text-align: center;"><a href="{watch}" rel="noopener" target="_blank">'
                       f'{t} fragmanını YouTube\'da izle</a></p>')
-        else:                            # gömülü YouTube oynatıcı (16:9, her ekran genişliğine uyar); bağlantı metni eklenmez
-            video = ('<div class="separator" style="clear: both; text-align: center; margin: 14px 0;">'
-                     '<div style="position: relative; padding-bottom: 56.25%; height: 0; overflow: hidden; max-width: 100%;">'
-                     f'<iframe allowfullscreen="allowfullscreen" frameborder="0" height="394" loading="lazy" '
-                     f'src="https://www.youtube.com/embed/{k}?rel=0" '
-                     'style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0;" '
-                     f'title="{t} fragmanı" width="700"></iframe></div></div>')
+        else:                            # gömülü YouTube VİDEO oynatıcısı: Blogger'ın kendi video kodu (stil silinse de görünür, stil varsa 16:9 sığar)
+            video = ('<div class="separator" style="clear: both; text-align: center; margin: 12px 0;">'
+                     '<iframe allowfullscreen="" class="BLOG_video_class" frameborder="0" height="360" loading="lazy" '
+                     f'src="https://www.youtube.com/embed/{k}" '
+                     'style="width: 100%; max-width: 640px; height: auto; aspect-ratio: 16 / 9; border: 0;" '
+                     f'title="{t} fragmanı" width="640" youtube-src-id="{k}"></iframe></div>')
         out.append(video)
     else:
         gaps.append("fragman")
 
     # --- yorum (özgün değerlendirme)
     if text["review"]:
-        out.append(f"<h2>{t} Hakkında Yorum</h2>" if ai_made else f"<h2>{t} Hakkında Kısa Bilgi</h2>")
+        out.append(f"<h2>{t} Hakkında Yorum</h2>" if ai_made else f"<h2>{t} Hakkında Bilmeniz Gerekenler</h2>")
         out += [f"<p>{esc(p, quote=False)}</p>" for p in text["review"]]
     if text["highlights"]:
         out.append("<h3>Öne Çıkanlar</h3>\n<ul>\n" + "\n".join(f"<li>{esc(x, quote=False)}</li>" for x in text["highlights"]) + "\n</ul>")
