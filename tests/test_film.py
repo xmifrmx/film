@@ -935,3 +935,29 @@ class TestRuleBasedEditorial(unittest.TestCase):
                     self.assertIn("Bilmeniz Gerekenler</h2>", body)
                     self.assertNotIn("None", body)
         self.assertGreater(n, 700)
+
+
+class TestReset(Base):
+    def test_reset_removes_all_old_items_and_rebuilds_current_format(self):
+        api = FakeApi({"now_playing": [1, 2]}, {1: rich(1), 2: rich(2)})
+        self.run_it(api, ai=None)
+        _, items = self.items()
+        self.assertEqual(len(items), 2)
+        old_files = os.listdir(os.path.join(self.root, "data", "content"))
+        self.assertEqual(len(old_files), 2)
+        api.lists["now_playing"] = [3]                                   # 1 ve 2 artık listede yok
+        api.details[3] = rich(3)
+        res = f.run(root=self.root, api=api, now=datetime(2026, 11, 22, 6, 0, 0, tzinfo=timezone.utc), ai=None, log=lambda *a: None, reset=True)
+        _, items = self.items()
+        self.assertEqual([i.find("guid").text for i in items], ["film-3"])  # eski içeriklerin hiçbiri kalmadı
+        self.assertEqual(os.listdir(os.path.join(self.root, "data", "content")), ["3.html"])
+        idx = read_json(os.path.join(self.root, "data", "index.json"))
+        self.assertEqual([a["tmdb_id"] for a in idx["articles"]], [3])
+        self.assertEqual(res["new"], 1)
+
+    def test_reset_works_on_empty_state_and_cli_flag(self):
+        res = f.run(root=self.root, api=FakeApi({"now_playing": [1]}, {1: rich(1)}), now=NOW, ai=None, log=lambda *a: None, reset=True)
+        self.assertEqual(res["new"], 1)
+        y = read_text(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "film-rss.yml"))
+        self.assertIn("--reset", y)
+        self.assertIn("reset:", y)
