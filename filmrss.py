@@ -1137,8 +1137,20 @@ def make_ai(log=print):
     return Ai(providers, log=log)
 
 
-def run(root=None, api=None, now=None, limit=None, log=print, ai=_AUTO):
+def reset_state(root, log=print):
+    """Eski RSS içeriklerinin TAMAMINI siler (kayıt, makale dosyaları, rss.xml); sonraki üretim güncel biçimle sıfırdan kurulur."""
+    shutil.rmtree(os.path.join(root, "data"), ignore_errors=True)
+    try:
+        os.remove(os.path.join(root, "rss.xml"))
+    except OSError:
+        pass
+    log("::notice::SIFIRLAMA: eski RSS içerikleri (kayıt, makaleler, rss.xml) silindi; film listesi güncel biçimle yeniden kuruluyor")
+
+
+def run(root=None, api=None, now=None, limit=None, log=print, ai=_AUTO, reset=False):
     root = root or SITE_ROOT
+    if reset:
+        reset_state(root, log)
     now = (now or datetime.now(timezone.utc)).replace(microsecond=0)
     api = api or Api(TMDB_API_KEY)
     ai = make_ai(log) if ai is _AUTO else ai
@@ -1249,12 +1261,13 @@ def main(argv=None):
     ap.add_argument("--root", default=SITE_ROOT)
     ap.add_argument("--count", type=int, help="bir çalışmada en fazla yeni film (boş/0 = sınırsız)")
     ap.add_argument("--no-ai", action="store_true", help="yapay zekâ kullanma (yalnızca TMDB verisi)")
+    ap.add_argument("--reset", action="store_true", help="eski RSS içeriklerinin tamamını sil ve güncel biçimle sıfırdan kur")
     a = ap.parse_args(argv)
     if not TMDB_API_KEY:
         print("::error::TMDB_API_KEY tanımlı değil. Settings → Secrets and variables → Actions → New repository secret")
         return 2
     try:
-        res = run(root=a.root, limit=a.count, ai=None if a.no_ai else _AUTO)
+        res = run(root=a.root, limit=a.count, ai=None if a.no_ai else _AUTO, reset=a.reset)
     except StoreError as e:
         print(f"::error::{e}")
         return 1
