@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import os
 import shutil
 import sys
@@ -16,7 +17,7 @@ import filmrss as f  # noqa: E402
 _SAVED = {}
 _DEFAULTS = dict(VIDEO_MODE="iframe", MIN_OVERVIEW_CHARS=80, CAST_LIMIT=12, FEED_ITEMS=100, MAX_PAGES=3,
                  FILMS_PER_RUN=0, MAX_SKIP_ATTEMPTS=6, RECHECK_DAYS=7, CONTENT_KEEP_DAYS=30, MIN_VOTES=10,
-                 REBUILD_PER_RUN=10, AI_REVISIONS=2, AI_MAX_CALLS=40, AI_HOLD_RUNS=2, SEO_TITLE_MAX=60, BUILD_VERSION=5,
+                 REBUILD_PER_RUN=10, AI_REVISIONS=2, AI_MAX_CALLS=40, AI_HOLD_RUNS=2, SEO_TITLE_MAX=60, BUILD_VERSION=6,
                  LISTS=("now_playing", "upcoming"))
 
 
@@ -148,7 +149,10 @@ class TestArticle(unittest.TestCase):
         self.assertIn("https://www.youtube.com/embed/abcDEF12345", body)
         self.assertNotIn("watch?v=", body)                                                  # video olarak gömülür, bağlantı metni yok
         self.assertNotIn("fragmanını YouTube", body)
-        self.assertIn("padding-bottom: 56.25%", body)                                       # 16:9 duyarlı oynatıcı kutusu
+        self.assertIn('class="BLOG_video_class"', body)                                     # Blogger'ın kendi video kodu
+        self.assertIn('youtube-src-id="abcDEF12345"', body)
+        self.assertIn('height="360"', body)                                                 # stil silinse de görünür boyut
+        self.assertIn("aspect-ratio: 16 / 9", body)                                         # stil varsa 16:9 duyarlı
         # video, Konusu bölümünün içinde (Oyuncuları başlığından önce, Konusu başlığından sonra)
         self.assertLess(body.index("Konusu</h2>"), body.index("<iframe"))
         self.assertLess(body.index("<iframe"), body.index("Oyuncuları</h2>"))
@@ -550,7 +554,7 @@ class TestAiArticle(unittest.TestCase):
         rec, body = f.build_article(d, "now_playing", NOW, ai=FakeAi(f.AiInfraError("kota")), final=True)
         self.assertEqual(rec["gaps"], ["yorum"])
         self.assertNotIn("text", rec)
-        self.assertIn("Kısa Bilgi</h2>", body)
+        self.assertIn("Bilmeniz Gerekenler</h2>", body)
         self.assertNotIn("Hakkında Yorum", body)
         self.assertNotIn("yapay zekâ desteğiyle", body)
 
@@ -745,10 +749,11 @@ class TestAiClient(unittest.TestCase):
 
 
 class TestWorkflow(unittest.TestCase):
-    def test_workflow_grants_models_and_passes_token(self):
+    def test_workflow_is_api_free_by_default_and_documents_opt_in(self):
         y = read_text(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "film-rss.yml"))
-        self.assertIn("models: read", y)
-        self.assertIn("AI_API_KEY: ${{ github.token }}", y)
+        self.assertIsNone(re.search(r"^\s+(AI_API_KEY|GROQ_API_KEY|OPENROUTER_API_KEY):", y, re.M))   # varsayılan: yapay zekâ kapalı
+        self.assertNotIn("models: read", y.replace("`models: read`", ""))
+        self.assertIn("# AI_API_KEY: ${{ github.token }}", y)                                          # isteğe bağlı açma talimatı
         self.assertIn("python -m unittest tests.test_film", y)
 
 
@@ -842,3 +847,91 @@ class TestEnglishOverviewFallback(Base):
         f.write_text(idx, json.dumps(d))
         res = self.run_it(api, now=datetime(2026, 11, 22, 6, 0, 0, tzinfo=timezone.utc), ai=FakeAi())
         self.assertEqual(res["new"], 1)
+
+
+class TestRuleBasedEditorial(unittest.TestCase):
+    """Yapay zekâsız mod: tür sözlüğü + verilerden derlenen özgün editoryal metin."""
+
+    GENRES = ["Aksiyon", "Macera", "Animasyon", "Komedi", "Suç", "Belgesel", "Dram", "Aile", "Fantastik", "Tarih", "Korku",
+              "Müzik", "Gizem", "Romantik", "Bilim Kurgu", "Gerilim", "Savaş", "Vahşi Batı", "TV film"]
+
+    def film(self, mid, genres=("Komedi", "Dram"), title="Biz Masal Olsak", **kw):
+        d = rich(mid, title=title, original_title=title, genres=[{"id": i, "name": g} for i, g in enumerate(genres)])
+        d.update(kw)
+        return d
+
+    def text(self, d, kind="now_playing"):
+        facts = f.film_facts(d, kind, NOW)
+        return facts, f.fallback_text(facts, NOW)
+
+    def test_rich_sections_and_exact_sample(self):
+        facts, t = self.text(self.film(7))
+        self.assertIn("Biz Masal Olsak", t["lead"])
+        self.assertEqual(len(t["review"]), 3)
+        self.assertEqual(t["hook"], "komedi ve dram türünde bir hikâye")
+        self.assertEqual(f.seo_title(facts, t["hook"]), "Biz Masal Olsak Filmi, Komedi ve Dram Türünde Bir Hikâye")
+        self.assertTrue(100 <= len(t["meta"]) <= 155 and "Biz Masal Olsak" in t["meta"])
+        self.assertIn("Tür: komedi ve dram", t["highlights"])
+        self.assertIn("için uygun bir seçim", t["audience"])
+        self.assertIn("7,4 puan", t["review"][2])
+
+    def test_deterministic_and_varied_across_films(self):
+        d = self.film(5)
+        self.assertEqual(self.text(d)[1], self.text(d)[1])
+        leads = {self.text(self.film(m))[1]["lead"].split(" ")[0] for m in range(1, 40)}
+        self.assertGreater(len(leads), 1)                                       # şablon çeşitliliği (tek kalıba sıkışmaz)
+
+    def test_tense_follows_release_date(self):
+        _, past = self.text(self.film(3, release_date="2026-10-01", release_dates={"results": []}))
+        _, fut = self.text(self.film(3, release_date="2026-12-25", release_dates={"results": []}), "upcoming")
+        self.assertIn("vizyona girdi", past["lead"])
+        self.assertIn("vizyona girecek", fut["lead"])
+        self.assertNotIn("vizyona girdi", fut["lead"])
+
+    def test_no_invented_roles_or_broken_strings(self):
+        cast = [{"name": "Ayşe Demir", "character": "Self (archive footage)", "order": 0, "profile_path": "/a.jpg"},
+                {"name": "Can Yıldız", "character": "Voice", "order": 1, "profile_path": "/b.jpg"},
+                {"name": "Ece Kaya", "character": "Dr. Aylin", "order": 2, "profile_path": "/c.jpg"}]
+        _, t = self.text(self.film(2, credits={"cast": cast, "crew": []}))
+        who = " ".join(t["review"])
+        self.assertNotIn("archive", who)
+        self.assertNotIn("Voice karakterini", who)
+        self.assertIn("Dr. Aylin karakterini Ece Kaya canlandırıyor", who)
+
+    def test_property_all_genres_and_missing_data(self):
+        import itertools
+        combos = [()] + [(g,) for g in self.GENRES] + list(itertools.islice(itertools.combinations(self.GENRES, 2), 40))
+        titles = ["Biz Masal Olsak", "Ay", "Çok Uzun Bir Film Adı Ki Kanca İçin Yer Kalmıyor Hiç", "Işıklar Sönmeden"]
+        n = 0
+        for i, g in enumerate(combos):
+            for title in titles:
+                for variant in range(3):
+                    d = self.film(100 + i + variant, genres=g, title=title)
+                    if variant == 1:
+                        d.update(runtime=0, vote_count=0, tagline="", release_dates={"results": []},
+                                 credits={"cast": [], "crew": []}, production_countries=[])
+                    if variant == 2:
+                        d.update(runtime=88, vote_average=5.2, vote_count=400, release_date="")
+                    facts, t = self.text(d)
+                    n += 1
+                    blob = " ".join(p for p in [t["lead"], t["audience"], t["meta"], t["hook"]] + t["synopsis"] + t["review"] + t["highlights"] if p)
+                    self.assertTrue(t["lead"][0].isupper(), t["lead"])
+                    self.assertIn(f.tlower(title), f.tlower(t["lead"]))
+                    self.assertIn(f.tlower(title), f.tlower(t["meta"]))
+                    self.assertLessEqual(len(t["meta"]), 155)
+                    if len(title) <= 40:
+                        self.assertGreaterEqual(len(t["meta"]), 100, t["meta"])
+                    for bad in ("None", "{", "}", "  ", " ,", " .", "..", "TV film türünde", "()"):
+                        self.assertNotIn(bad, blob, (bad, blob))
+                    if t["hook"]:
+                        self.assertRegex(t["hook"], f._HOOK_RE.pattern)
+                        self.assertLessEqual(len(t["hook"]), facts["hook_room"])
+                        self.assertNotIn("film", t["hook"])
+                    self.assertLessEqual(len(f.seo_title(facts, t["hook"])), max(60, len(title) + 6))
+                    self.assertFalse(set(f.seo_title(facts, t["hook"])) & set("()|!?0123456789"))
+                    rec, body = f.build_article(d, "now_playing", NOW, ai=None)
+                    self.assertNotIn("yorum", rec["gaps"])                              # yapay zekâ yok: yorum eksiği sayılmaz
+                    self.assertEqual(rec["gaps"], ["oyuncu"] if variant == 1 else [])
+                    self.assertIn("Bilmeniz Gerekenler</h2>", body)
+                    self.assertNotIn("None", body)
+        self.assertGreater(n, 700)
