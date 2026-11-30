@@ -16,7 +16,7 @@ import filmrss as f  # noqa: E402
 _SAVED = {}
 _DEFAULTS = dict(VIDEO_MODE="iframe", MIN_OVERVIEW_CHARS=80, CAST_LIMIT=12, FEED_ITEMS=100, MAX_PAGES=3,
                  FILMS_PER_RUN=0, MAX_SKIP_ATTEMPTS=6, RECHECK_DAYS=7, CONTENT_KEEP_DAYS=30, MIN_VOTES=10,
-                 REBUILD_PER_RUN=10, AI_REVISIONS=2, AI_MAX_CALLS=40, BUILD_VERSION=4,
+                 REBUILD_PER_RUN=10, AI_REVISIONS=2, AI_MAX_CALLS=40, AI_HOLD_RUNS=2, SEO_TITLE_MAX=60, BUILD_VERSION=5,
                  LISTS=("now_playing", "upcoming"))
 
 
@@ -67,8 +67,11 @@ def detail(mid, **kw):
 
 
 class FakeApi:
-    def __init__(self, lists, details):
-        self.lists, self.details, self.detail_calls = lists, details, []
+    def __init__(self, lists, details, en=None):
+        self.lists, self.details, self.detail_calls, self.en = lists, details, [], en or {}
+
+    def movie_overview_en(self, mid):
+        return self.en.get(mid, "")
 
     def movie_list(self, kind, page=1):
         if isinstance(self.lists.get(kind), Exception):
@@ -402,7 +405,8 @@ if __name__ == "__main__":
 
 # ----------------------------------------------------------------------------- özgün metin (yapay zekâ)
 GOOD = {
-    "lead": "Saygın bir kariyer hayal eden genç bir avukat, beklenmedik bir anda kendini suç dünyasının ortasında bulunca işler "
+    "hook": "güvenin peşinde bir komedi",
+    "lead": "Biz Masal Olsak, saygın bir kariyer hayal eden genç bir avukat, beklenmedik bir anda kendini suç dünyasının ortasında bulunca işler "
             "çığrından çıkıyor. Komedi ile gerilimi aynı potada eriten film, güven duygusunu sınayan bir hikâye sunuyor.",
     "synopsis": ["Mahsun, hukuk dünyasında parlak bir gelecek planlayan işgüzar bir avukattır; ancak ilk büyük davasından kısa süre "
                  "sonra hiç tanımadığı bir çevrenin içine sürüklenir.",
@@ -418,7 +422,7 @@ GOOD = {
                    "Hafif tonlu ama sıcak temalar"],
     "audience": "Hafif tonlu komedileri sevenler, avukat ve suç dünyası ikilisinin yarattığı çatışmayı merak edenler ve arkadaşlarıyla "
                 "keyifli bir sinema akşamı planlayanlar için uygun bir seçim.",
-    "meta": "Genç bir avukatın suç dünyasına sürüklenişini komediyle harmanlayan film, güven temasını sıcak bir dille işliyor.",
+    "meta": "Biz Masal Olsak, genç bir avukatın suç dünyasına sürüklenişini komediyle harmanlayan ve güven temasını sıcak bir dille işleyen bir yapım.",
 }
 
 
@@ -450,7 +454,7 @@ class FakeAi:
 def rich(mid, **kw):
     cast = [{"name": f"Oyuncu {i}", "character": f"Rol {i}", "order": i, "profile_path": f"/c{i}.jpg" if i != 4 else None}
             for i in range(7)]
-    d = detail(mid, backdrop_path=f"/bd{mid}.jpg", vote_average=7.43, vote_count=12345, tagline="Güvenin bedeli.",
+    d = detail(mid, title="Biz Masal Olsak", original_title="Biz Masal Olsak", backdrop_path=f"/bd{mid}.jpg", vote_average=7.43, vote_count=12345, tagline="Güvenin bedeli.",
                credits={"cast": cast + detail(mid)["credits"]["cast"], "crew": detail(mid)["credits"]["crew"]})
     d.update(kw)
     return d
@@ -458,7 +462,7 @@ def rich(mid, **kw):
 
 class TestAiValidation(unittest.TestCase):
     def facts(self):
-        return f.film_facts(detail(7), "now_playing", NOW)
+        return f.film_facts(rich(7), "now_playing", NOW)
 
     def test_good_text_passes(self):
         clean, problems = f.ai_validate(clone(GOOD), self.facts())
@@ -479,7 +483,7 @@ class TestAiValidation(unittest.TestCase):
                             "yeraltı dünyasının karmaşasında bulmasını konu alıyor ve hikâye devam ediyor.")
         self.assertIn("kopya", " ".join(f.ai_validate(c, self.facts())[1]))
         c = clone(GOOD)
-        c["lead"] = c["lead"].replace("Saygın", "**Saygın**")
+        c["lead"] = c["lead"].replace("saygın", "**saygın**")
         self.assertIn("markdown", " ".join(f.ai_validate(c, self.facts())[1]))
         c = clone(GOOD)
         c["audience"] = "Sonuç olarak bu film komedi sevenler için mutlaka izleyin diyebileceğimiz bir yapım olarak öne çıkıyor."
@@ -528,6 +532,7 @@ class TestAiArticle(unittest.TestCase):
         self.assertIn("🎭", body)                                                          # fotoğrafsız oyuncu
         self.assertEqual(rec["text"]["lead"], GOOD["lead"])
         self.assertEqual(rec["description"], GOOD["meta"])
+        self.assertEqual(rec["title"], "Biz Masal Olsak Filmi, Güvenin Peşinde Bir Komedi")
         self.assertEqual(rec["image"]["width"], 1280)
         self.assertEqual(rec["thumb"]["url"], "https://image.tmdb.org/t/p/w500/p7.jpg")
         self.assertNotIn("yapay zekâ desteğiyle", body)
@@ -589,32 +594,30 @@ class TestAiPipeline(Base):
         self.assertEqual((items[0].find("guid").text, items[0].find("pubDate").text), (guid, pub))
         self.assertIn("Hakkında Yorum", items[0].find("c:encoded", NS).text)
 
-    def test_ai_down_new_film_waits_without_burning_attempts(self):
+    def test_ai_down_new_film_waits_then_publishes_fallback_after_hold_runs(self):
         api = FakeApi({"now_playing": [1]}, {1: rich(1), 2: rich(2)})
-        self.run_it(api, ai=FakeAi())                                   # 1 yayında (bootstrap sonrası)
+        self.run_it(api, ai=FakeAi())                                   # 1 yayında
         api.lists["now_playing"] = [1, 2]                               # 2 yeni geldi
-        ai = FakeAi(f.AiInfraError("kota"))
-        ai.dead = True                                                  # hiç denenemedi
-        res = self.run_it(api, now=datetime(2026, 11, 22, 6, 0, 0, tzinfo=timezone.utc), ai=ai)
-        self.assertEqual((res["new"], res["held"], ai.calls), (0, 1, 0))
-        self.assertNotIn("2", read_json(os.path.join(self.root, "data", "index.json"))["skips"])
-        res = self.run_it(api, now=datetime(2026, 11, 23, 6, 0, 0, tzinfo=timezone.utc), ai=FakeAi())
-        self.assertEqual(res["new"], 1)
-
-    def test_ai_failing_repeatedly_publishes_fallback_on_last_attempt(self):
-        api = FakeApi({"now_playing": [1]}, {1: rich(1), 2: rich(2)})
-        self.run_it(api, ai=FakeAi())
-        api.lists["now_playing"] = [1, 2]                               # 2 yeni geldi
-        published = None
-        for day in range(f.MAX_SKIP_ATTEMPTS):
-            res = self.run_it(api, now=datetime(2026, 11, 22 + day, 6, 0, 0, tzinfo=timezone.utc),
-                              ai=FakeAi(f.AiInfraError("kota")))        # her çalışmada denenir ve başarısız olur
-            if res["new"]:
-                published = day
-                break
-        self.assertEqual(published, f.MAX_SKIP_ATTEMPTS - 1)
+        for day in range(1, f.AI_HOLD_RUNS + 1):
+            res = self.run_it(api, now=datetime(2026, 11, 21 + day, 6, 0, 0, tzinfo=timezone.utc),
+                              ai=FakeAi(f.AiInfraError("kota")))
+            self.assertEqual((res["new"], res["held"]), (0, 1), day)    # bekler, makale yayınlanmaz
+        res = self.run_it(api, now=datetime(2026, 11, 21 + f.AI_HOLD_RUNS + 1, 6, 0, 0, tzinfo=timezone.utc),
+                          ai=FakeAi(f.AiInfraError("kota")))
+        self.assertEqual(res["new"], 1)                                 # AI_HOLD_RUNS sonra güvenli makale yayınlanır
         _, items = self.items()
         self.assertEqual(len(items), 2)
+        self.assertNotIn("Hakkında Yorum", items[0].find("c:encoded", NS).text)
+
+    def test_ai_recovers_during_hold_publishes_original_text(self):
+        api = FakeApi({"now_playing": [1]}, {1: rich(1), 2: rich(2)})
+        self.run_it(api, ai=FakeAi())
+        api.lists["now_playing"] = [1, 2]
+        self.run_it(api, now=datetime(2026, 11, 22, 6, 0, 0, tzinfo=timezone.utc), ai=FakeAi(f.AiInfraError("kota")))
+        res = self.run_it(api, now=datetime(2026, 11, 23, 6, 0, 0, tzinfo=timezone.utc), ai=FakeAi())
+        self.assertEqual(res["new"], 1)
+        _, items = self.items()
+        self.assertIn("Hakkında Yorum", items[0].find("c:encoded", NS).text)
 
     def test_format_rebuild_reuses_cached_text_without_ai_calls(self):
         api = self.api()
@@ -655,6 +658,18 @@ class TestAiClient(unittest.TestCase):
                 return json.dumps({"choices": [{"message": {"content": text}, "finish_reason": finish}]}).encode()
         return R()
 
+    def reply_raw(self, raw):
+        class R:
+            def __enter__(s):
+                return s
+
+            def __exit__(s, *a):
+                return False
+
+            def read(s):
+                return raw
+        return R()
+
     def http_error(self, code, retry=None):
         h = {"Retry-After": str(retry)} if retry is not None else {}
         return urllib.error.HTTPError("u", code, "x", h, None)
@@ -679,6 +694,26 @@ class TestAiClient(unittest.TestCase):
         with self.assertRaises(f.AiInfraError):
             ai.complete("s", "u")
         self.assertFalse(ai.available)
+
+    def test_invalid_body_reports_diagnostics_and_gives_up_as_infra(self):
+        ai, calls = self.make([self.reply_raw(b""), self.reply_raw(b"<html>x</html>"), self.reply_raw(b"")], n=1)
+        with self.assertRaises(f.AiInfraError) as cm:
+            ai.complete("s", "u")
+        self.assertIn("geçersiz yanıt", str(cm.exception))
+        self.assertEqual(len(calls), 3)
+
+    def test_github_models_headers(self):
+        seen = {}
+
+        def opener(req, timeout=0):
+            seen.update({k.lower(): v for k, v in req.header_items()})
+            return self.reply("ok")
+        ai = f.Ai([{"name": "g", "base": "https://models.github.ai/inference", "model": "m", "key": "k"}], opener=opener,
+                  sleep=lambda s: None, log=lambda *a: None)
+        ai.complete("s", "u")
+        self.assertEqual(seen["accept"], "application/vnd.github+json")
+        self.assertEqual(seen["x-github-api-version"], "2022-11-28")
+        self.assertEqual(seen["authorization"], "Bearer k")
 
     def test_short_retry_after_waits_and_retries_same_provider(self):
         ai, calls = self.make([self.http_error(429, retry=3), self.reply("ok")])
@@ -715,3 +750,95 @@ class TestWorkflow(unittest.TestCase):
         self.assertIn("models: read", y)
         self.assertIn("AI_API_KEY: ${{ github.token }}", y)
         self.assertIn("python -m unittest tests.test_film", y)
+
+
+class TestSeoTitle(unittest.TestCase):
+    def facts(self, title="Biz Masal Olsak"):
+        return f.film_facts(rich(7, title=title, original_title=title), "now_playing", NOW)
+
+    def test_title_format_and_case(self):
+        self.assertEqual(f.title_case_tr("içinde kalan ve ışık"), "İçinde Kalan ve Işık")
+        self.assertEqual(f.seo_title(self.facts(), "kayıp bir haritanın peşinde"), "Biz Masal Olsak Filmi, Kayıp Bir Haritanın Peşinde")
+        t = f.seo_title(self.facts(), "güvenin peşinde bir komedi")
+        self.assertLessEqual(len(t), 60)
+        self.assertFalse(set(t) & set(":()|!?–0123456789"))                # kalıp işaretler/rakam yok
+
+    def test_fallback_and_long_names(self):
+        self.assertEqual(f.seo_title(self.facts(), ""), "Biz Masal Olsak Filmi")
+        long = "Çok Uzun Bir Film Adı Ki Kanca İçin Yer Kalmıyor Hiç"        # kanca sığmaz
+        ff = self.facts(long)
+        self.assertLess(ff["hook_room"], f.HOOK_MIN)
+        self.assertEqual(f.seo_title(ff, "güvenin peşinde bir komedi"), long + " Filmi")
+        self.assertEqual(f.seo_title(self.facts("Gece Filmi"), ""), "Gece Filmi")           # ad zaten 'Filmi' ile bitiyor
+
+    def test_hook_rules(self):
+        facts = self.facts()
+        for bad, why in (("Güvenin peşinde bir komedi", "büyük"), ("güvenin peşinde, bir komedi", "noktalama"),
+                         ("güvenin 2026 peşinde", "rakam"), ("komedi filmi izle", "yasak"), ("güven peşinde", "2 kelime"),
+                         ("çok uzun bir ifade ki kırk karakteri rahatça aşıyor", "uzun"), ("", "boş")):
+            c = clone(GOOD)
+            c["hook"] = bad
+            self.assertTrue(f.ai_validate(c, facts)[1], why)
+        self.assertEqual(f.ai_validate(clone(GOOD), facts)[1], [])
+
+    def test_yoast_keyword_in_lead_and_meta_and_meta_length(self):
+        facts = self.facts()
+        c = clone(GOOD)
+        c["lead"] = c["lead"].replace("Biz Masal Olsak, saygın", "Saygın")
+        self.assertIn("lead film adını", " ".join(f.ai_validate(c, facts)[1]))
+        c = clone(GOOD)
+        c["meta"] = "Genç bir avukatın suç dünyasına sürüklenişini komediyle harmanlayan ve güven temasını sıcak bir dille işleyen bir yapım olarak öne çıkıyor."
+        self.assertIn("meta film adını", " ".join(f.ai_validate(c, facts)[1]))
+        c = clone(GOOD)
+        c["meta"] = c["meta"] + " " + c["meta"]
+        self.assertIn("meta", " ".join(f.ai_validate(c, facts)[1]))
+
+    def test_long_film_name_needs_no_hook(self):
+        long = "Çok Uzun Bir Film Adı Ki Kanca İçin Yer Kalmıyor Hiç"
+        facts = self.facts(long)
+        c = clone(GOOD)
+        c["lead"] = long + ", " + c["lead"].split(", ", 1)[1]
+        c["meta"] = long + ", genç bir avukatın suç dünyasına sürüklenişini komediyle işleyen bir yapım."
+        c["hook"] = ""
+        self.assertEqual(f.ai_validate(c, facts)[1], [])
+
+    def test_rss_has_seo_fields(self):
+        root = tempfile.mkdtemp()
+        api = FakeApi({"now_playing": [1]}, {1: rich(1)})
+        f.run(root=root, api=api, now=NOW, ai=FakeAi(), log=lambda *a: None)
+        x = open(os.path.join(root, "rss.xml"), encoding="utf-8").read()
+        for needle in ("<title>Biz Masal Olsak Filmi, Güvenin Peşinde Bir Komedi</title>",
+                       "<wpr:seoTitle>Biz Masal Olsak Filmi, Güvenin Peşinde Bir Komedi</wpr:seoTitle>",
+                       "<wpr:focusKeyword>Biz Masal Olsak</wpr:focusKeyword>", "<wpr:metaDescription>Biz Masal Olsak,", "xmlns:wpr="):
+            self.assertIn(needle, x)
+        ET.fromstring(x.encode("utf-8"))
+
+
+class TestEnglishOverviewFallback(Base):
+    EN = "A young lawyer is dragged into the underworld and must decide whom to trust before the trial begins."
+
+    def test_missing_turkish_overview_uses_english_source_with_ai(self):
+        api = FakeApi({"now_playing": [1]}, {1: rich(1, overview="")}, en={1: self.EN})
+        ai = FakeAi()
+        res = self.run_it(api, ai=ai)
+        self.assertEqual((res["new"], ai.calls), (1, 1))
+        _, items = self.items()
+        self.assertIn("Konusu</h2>", items[0].find("c:encoded", NS).text)
+
+    def test_without_ai_english_is_never_published(self):
+        api = FakeApi({"now_playing": [1]}, {1: rich(1, overview="")}, en={1: self.EN * 3})
+        self.assertEqual(self.run_it(api, ai=None)["new"], 0)
+
+    def test_ai_failure_never_publishes_english_text(self):
+        api = FakeApi({"now_playing": [1]}, {1: rich(1, overview="")}, en={1: self.EN * 3})
+        self.assertEqual(self.run_it(api, ai=FakeAi(f.AiInfraError("kota")))["new"], 0)
+
+    def test_old_short_overview_skips_get_one_more_chance_with_ai(self):
+        api = FakeApi({"now_playing": [1]}, {1: rich(1, overview="")}, en={1: self.EN})
+        self.run_it(api, ai=None)                                                 # AI yok: konu_kisa kaydı
+        idx = os.path.join(self.root, "data", "index.json")
+        d = read_json(idx)
+        d["skips"]["1"] = {"n": f.MAX_SKIP_ATTEMPTS, "r": "konu_kisa"}            # eski sürümde tüketilmiş deneme
+        f.write_text(idx, json.dumps(d))
+        res = self.run_it(api, now=datetime(2026, 11, 22, 6, 0, 0, tzinfo=timezone.utc), ai=FakeAi())
+        self.assertEqual(res["new"], 1)
