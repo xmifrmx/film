@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b3fc0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src https://script.google.com https://*.googleusercontent.com; base-uri 'none'; form-action 'none'">
+<title>Hamdi Oto RSS · Yönetim</title>
+<style>
+:root{--bg:#eaf0fb;--p:#ffffff;--p2:#f3f6fd;--bd:#c5d3ef;--ac:#1457e0;--ac2:#0b3fc0;--hi:#1b64f2;--tx:#14234a;--dim:#5a6b94;--red:#d92d2d;--ok:#0b7a4b;--r:16px;--nav:linear-gradient(180deg,#1346c9 0%,#0a35a8 100%);--glow:0 6px 18px rgba(20,87,224,.18);color-scheme:light}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.5 -apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;min-height:100vh;min-height:100dvh;overflow-x:hidden;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
+.wrap{width:100%;max-width:820px;margin:0 auto;padding:16px 14px 80px}
+h1{font-size:1.45rem;line-height:1.2;margin:0}h2{font-size:1.1rem;margin:0 0 12px;color:var(--ac2)}
+.sub{color:var(--dim);font-size:.9rem;margin:2px 0 0}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--nav);color:#fff;border-radius:var(--r);padding:14px 16px;box-shadow:var(--glow)}
+.top>div{min-width:0}.top h1{color:#fff}.top .sub{color:#cfe0ff}
+.top button.sec{flex:0 0 auto;background:#fff;color:var(--ac2);border-color:#fff}
+.card{background:var(--p);border:1px solid var(--bd);border-radius:var(--r);padding:18px;margin-bottom:14px;box-shadow:0 2px 8px rgba(20,35,74,.05)}
+label{display:block;color:var(--dim);font-size:.88rem;font-weight:600;margin:14px 0 6px}
+label:first-child{margin-top:0}
+input,select{display:block;width:100%;min-width:0;background:#fff;border:1px solid var(--bd);color:var(--tx);border-radius:12px;padding:12px;font:inherit;-webkit-appearance:none;appearance:none}
+select{padding-right:38px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='9' viewBox='0 0 14 9'%3E%3Cpath d='M1 1l6 6 6-6' fill='none' stroke='%231457e0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 14px center}
+input::placeholder{color:#93a0c0}
+input[type=checkbox]{display:inline-block;-webkit-appearance:auto;appearance:auto;width:18px;height:18px;margin:0 10px 0 0;flex:0 0 auto;accent-color:var(--ac)}
+input:focus,select:focus{border-color:var(--ac)}
+input:focus-visible,select:focus-visible,button:focus-visible,.tab:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+button{background:linear-gradient(180deg,var(--hi),var(--ac2));color:#fff;border:1px solid transparent;border-radius:999px;padding:12px 18px;font:inherit;font-weight:700;cursor:pointer;line-height:1.2;transition:filter .15s,transform .05s}
+button:hover:not(:disabled){filter:brightness(1.08)}button:active:not(:disabled){transform:translateY(1px)}
+button.sec{background:#fff;color:var(--ac);border:1px solid var(--bd);font-weight:600}
+button.del{background:#fff;color:var(--red);border:1px solid #f0b9b9}
+button.sm{padding:8px 14px;font-size:.85rem}
+button:disabled{opacity:.55;cursor:wait}
+.full{width:100%;margin-top:16px}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row>*{flex:1 1 150px;min-width:0}
+.top.row>*{flex:0 1 auto}
+.tabs{display:flex;gap:4px;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;margin:14px 0;background:var(--nav);border-radius:var(--r);padding:6px;box-shadow:var(--glow)}
+.tabs::-webkit-scrollbar{display:none}
+.tab{flex:0 0 auto;background:transparent;color:#dbe7ff;border-radius:12px;padding:10px 16px;font-weight:600;white-space:nowrap}
+.tab:hover:not(:disabled){filter:none;background:rgba(255,255,255,.12)}
+.tab[aria-selected=true]{background:#fff;color:var(--ac2);box-shadow:0 2px 6px rgba(0,0,0,.15)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;margin-bottom:14px;background:rgba(255,255,255,.22);border-radius:var(--r);overflow:hidden;box-shadow:var(--glow);border:1px solid var(--ac2)}
+.stat{background:linear-gradient(180deg,#1b64f2,#0a3bbd);color:#fff;padding:14px;min-width:0}
+.stat b{display:block;font-size:1.9rem;line-height:1.2;overflow-wrap:anywhere}.stat b.long{font-size:1.05rem}.stat span{color:#cfe0ff;font-size:.85rem}
+.feed{border:1px solid var(--bd);border-radius:14px;padding:14px;margin-top:10px;background:var(--p2)}
+.feed .n{font-weight:700;overflow-wrap:anywhere}.feed .u{color:var(--dim);font-size:.8rem;word-break:break-all}
+.b{display:inline-block;max-width:100%;background:#e1ebff;color:var(--ac2);border:1px solid #c3d4f7;border-radius:99px;padding:2px 10px;font-size:.74rem;margin:6px 6px 0 0;overflow-wrap:anywhere;vertical-align:top}
+.b.off,.b.err{background:#fde8e8;color:#a31f1f;border-color:#f3c0c0}
+.b.good{background:#e0f5ec;color:var(--ok);border-color:#b5e3cf}
+.acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.msg{min-height:1.3em;margin-top:10px;font-size:.9rem;color:var(--dim);overflow-wrap:anywhere}.msg.e{color:var(--red)}.msg.k{color:var(--ok)}
+.log{padding:10px 0;border-bottom:1px solid var(--bd);font-size:.85rem;overflow-wrap:anywhere}.log:last-child{border-bottom:0}.log small{color:var(--dim)}
+.log.hata .t{color:var(--red)}
+.hide{display:none!important}
+#login{max-width:420px;margin:6vh auto 0}
+#login h1{color:var(--ac2)}
+.hint{color:var(--dim);font-size:.8rem;margin-top:6px;overflow-wrap:anywhere}
+@media(max-width:480px){.wrap{padding:12px 10px 72px}.card{padding:14px}.top{padding:12px}h1{font-size:1.25rem}.stat b{font-size:1.5rem}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<section id="login" class="hide">
+  <h1>Hamdi Oto RSS</h1><p class="sub">Yönetim paneline giriş</p>
+  <div class="card" style="margin-top:16px">
+    <div id="apiBox"><label for="api">Apps Script Web uygulaması adresi</label>
+      <input id="api" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
+      <div class="hint">Yalnızca ilk kurulumda gerekir; bu tarayıcıda saklanır.</div></div>
+    <label for="em">E-posta</label><input id="em" type="email" autocomplete="username">
+    <label for="pw">Şifre</label><input id="pw" type="password" autocomplete="current-password">
+    <button class="full" id="loginBtn">Giriş yap</button>
+    <div class="msg e" id="loginMsg" role="alert"></div>
+  </div>
+</section>
+
+<main id="app" class="hide">
+  <div class="top row">
+    <div><h1>Hamdi Oto RSS</h1><p class="sub">RSS’ten Blogger’a otomatik yayın</p></div>
+    <button class="sec sm" id="logout">Çıkış yap</button>
+  </div>
+  <div class="tabs" role="tablist" id="tabs">
+    <button class="tab" role="tab" data-t="home">Panel</button>
+    <button class="tab" role="tab" data-t="feeds">Kaynaklar</button>
+    <button class="tab" role="tab" data-t="form" id="formTab">Kaynak ekle</button>
+    <button class="tab" role="tab" data-t="logs">Günlük</button>
+    <button class="tab" role="tab" data-t="set">Ayarlar</button>
+  </div>
+
+  <section data-p="home">
+    <div class="stats" id="stats"></div>
+    <div class="card"><h2>İşlemler</h2>
+      <div class="row"><button id="runNow">Şimdi çalıştır</button><button class="sec" id="blogTest">Blogger bağlantısını sına</button><button class="sec" id="refresh">Yenile</button></div>
+      <div class="msg" id="homeMsg" role="status"></div></div>
+  </section>
+
+  <section data-p="feeds" class="hide"><div class="card"><h2>Kaynaklar (<span id="fc">0</span>)</h2><div id="feedList"></div><div class="msg" id="feedMsg" role="status"></div></div></section>
+
+  <section data-p="form" class="hide"><div class="card"><h2 id="formTitle">Yeni kaynak ekle</h2>
+    <label for="fName">Kaynak adı</label><input id="fName" placeholder="Ömür Dediğin">
+    <label for="fType">Kaynak türü</label>
+    <select id="fType"><option value="auto">Otomatik algıla</option><option value="rss">RSS</option><option value="atom">Atom</option><option value="youtube">YouTube</option><option value="dailymotion">Dailymotion</option><option value="vimeo">Vimeo</option></select>
+    <label for="fUrl">Besleme adresi</label><input id="fUrl" placeholder="https://…" inputmode="url">
+    <div class="hint">YouTube: https://www.youtube.com/feeds/videos.xml?channel_id=KANAL_ID</div>
+    <label for="fTag">Blogger etiketi (birden fazlaysa virgülle ayırın)</label><input id="fTag" placeholder="Otomobil">
+    <div class="row"><div><label for="fItems">Çalışma başına yazı</label><input id="fItems" type="number" min="1" max="20" value="3"></div>
+    <div><label for="fInt">Kontrol aralığı</label><select id="fInt"><option value="5">5 dk</option><option value="15">15 dk</option><option value="30">30 dk</option><option value="60" selected>1 saat</option><option value="120">2 saat</option><option value="240">4 saat</option><option value="360">6 saat</option><option value="720">12 saat</option><option value="1440">1 gün</option></select></div></div>
+    <div class="row"><button class="full" id="fSave">Kaynağı kaydet</button><button class="full sec" id="fTest">Adresi sına</button><button class="full sec hide" id="fCancel">Vazgeç</button></div>
+    <div class="msg" id="formMsg" role="status"></div></div></section>
+
+  <section data-p="logs" class="hide"><div class="card"><h2>Son 100 kayıt</h2><div id="logList"></div></div></section>
+
+  <section data-p="set" class="hide"><div class="card"><h2>Ayarlar</h2>
+    <label for="sBlog">Blogger Blog ID</label><input id="sBlog" inputmode="numeric" placeholder="Blogger panelindeki adres çubuğunda blogID=…">
+    <label for="sTrig">Botun çalışma sıklığı</label>
+    <select id="sTrig"><option value="5">5 dakikada bir</option><option value="10">10 dakikada bir</option><option value="15">15 dakikada bir</option><option value="30">30 dakikada bir</option><option value="60">1 saatte bir</option><option value="120">2 saatte bir</option><option value="240">4 saatte bir</option><option value="360">6 saatte bir</option><option value="480">8 saatte bir</option><option value="720">12 saatte bir</option></select>
+    <div class="row"><div><label for="sWait">Yazılar arası bekleme (2–30 sn)</label><input id="sWait" type="number" min="2" max="30"></div>
+    <div><label for="sAge">En fazla kaç günlük içerik (0 = sınırsız)</label><input id="sAge" type="number" min="0" max="365"></div></div>
+    <label style="display:flex;align-items:center;margin-top:16px;color:var(--tx)"><input id="sSrc" type="checkbox">Yazının sonuna kaynak bağlantısı ekle</label>
+    <button class="full" id="sSave">Ayarları kaydet</button><div class="msg" id="setMsg" role="status"></div></div></section>
+</main>
+</div>
+
+<script>
+const DEFAULT_API = "https://script.google.com/macros/s/AKfycbzO0RhdPu4tlph5gjnwDxYVt9wJXW7b_9iPVTQdRndVUsY0gSdYVqO0YSB9EJOVKp_l/exec"; // Web uygulaması adresi; doluysa girişte sorulmaz
+const $ = (i) => document.getElementById(i);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const store = { get: (k) => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }, del: (k) => { try { localStorage.removeItem(k); } catch (e) {} } };
+let API = DEFAULT_API || store.get("api"), TOKEN = store.get("tok"), FEEDS = [], editId = "";
+
+async function call(action, data = {}, auth = true) {
+  let res;
+  try { res = await fetch(API, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action, token: auth ? TOKEN : undefined, ...data }) }); }
+  catch (e) { throw new Error("Sunucuya ulaşılamadı. Web uygulaması adresini ve erişim ayarını (Herkes) kontrol edin."); }
+  let j; try { j = await res.json(); } catch (e) { throw new Error("Sunucu beklenmeyen yanıt verdi. Dağıtımın güncel olduğundan emin olun."); }
+  if (j.auth === false) { showLogin(); throw new Error(j.error); }
+  if (!j.ok) throw new Error(j.error || "Bilinmeyen hata");
+  return j.data;
+}
+function say(id, text, kind) { const e = $(id); e.textContent = text || ""; e.className = "msg" + (kind ? " " + kind : ""); }
+async function busy(btn, msgId, fn) {
+  btn.disabled = true; say(msgId, "İşleniyor…");
+  try { await fn(); } catch (e) { say(msgId, e.message, "e"); } finally { btn.disabled = false; }
+}
+const when = (t) => t ? new Date(t).toLocaleString("tr-TR") : "—";
+
+function showLogin() { $("app").classList.add("hide"); $("login").classList.remove("hide"); $("apiBox").classList.toggle("hide", !!DEFAULT_API); $("api").value = API; TOKEN = ""; store.del("tok"); }
+function showApp() { $("login").classList.add("hide"); $("app").classList.remove("hide"); tab("home"); loadAll(); }
+function tab(t) {
+  document.querySelectorAll("[data-p]").forEach((s) => s.classList.toggle("hide", s.dataset.p !== t));
+  document.querySelectorAll(".tab").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.t === t)));
+  if (t === "logs") loadLogs();
+}
+$("tabs").addEventListener("click", (e) => { const b = e.target.closest(".tab"); if (b) tab(b.dataset.t); });
+
+$("loginBtn").onclick = () => busy($("loginBtn"), "loginMsg", async () => {
+  const a = $("api").value.trim() || API;
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(a)) throw new Error("Geçerli bir Apps Script Web uygulaması adresi girin (…/exec ile biter).");
+  API = a;
+  const d = await call("login", { email: $("em").value.trim(), password: $("pw").value }, false);
+  TOKEN = d.token; store.set("api", API); store.set("tok", TOKEN); $("pw").value = ""; say("loginMsg", ""); showApp();
+});
+["api", "em", "pw"].forEach((i) => $(i).addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); }));
+$("logout").onclick = () => showLogin();
+
+async function loadAll() { try { const s = await loadStatus(); await Promise.all([loadFeeds(), loadSettings(s)]); } catch (e) { say("homeMsg", e.message, "e"); } }
+async function loadStatus() {
+  const s = await call("status");
+  const q = s.quotaUntil > Date.now() ? "Blogger kotası doldu · " + when(s.quotaUntil) + " sonrası" : s.running ? "Çalışıyor" : s.trigger ? "Zamanlandı" : "Zamanlayıcı kapalı";
+  $("stats").innerHTML = [["Toplam yayın", s.total], ["Kaynak", s.feeds + " (" + s.active + " aktif)"], ["Durum", q], ["Son çalışma", when(s.lastRun)]]
+    .map(([l, v]) => `<div class="stat"><b class="${String(v).length > 12 ? "long" : ""}">${esc(v)}</b><span>${esc(l)}</span></div>`).join("");
+  return s;
+}
+async function loadFeeds() {
+  FEEDS = await call("feeds"); $("fc").textContent = FEEDS.length;
+  $("feedList").innerHTML = FEEDS.length ? FEEDS.map((f) => `<div class="feed"><div class="n">${esc(f.name)}</div><div class="u">${esc(f.url)}</div>
+    <span class="b ${f.aktif ? "" : "off"}">${f.aktif ? "Aktif" : "Durduruldu"}</span><span class="b">${esc(f.type)}</span><span class="b">${esc(f.etiket)}</span><span class="b">${f.intervalMinutes} dk</span><span class="b">${f.itemsPerRun} yazı/çalışma</span><span class="b">${f.toplam} yayın</span>
+    ${f.lastStatus ? `<span class="b ${/^(hata|uyarı)/.test(f.lastStatus) ? "err" : "good"}">${esc(f.lastStatus)}</span>` : ""}${f.lastChecked ? `<span class="b">Son kontrol: ${esc(when(f.lastChecked))}</span>` : ""}
+    <div class="acts"><button class="sec sm" data-a="toggle" data-id="${esc(f.id)}">${f.aktif ? "Durdur" : "Etkinleştir"}</button><button class="sec sm" data-a="edit" data-id="${esc(f.id)}">Düzenle</button><button class="del sm" data-a="del" data-id="${esc(f.id)}">Sil</button></div></div>`).join("")
+    : '<p class="hint">Henüz kaynak yok. “Kaynak ekle” sekmesinden ilkini ekleyin.</p>';
+}
+$("feedList").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-a]"); if (!b) return;
+  const f = FEEDS.find((x) => x.id === b.dataset.id); if (!f) return;
+  try {
+    if (b.dataset.a === "toggle") await call("feedToggle", { id: f.id, aktif: !f.aktif });
+    else if (b.dataset.a === "del") { if (!confirm(`“${f.name}” kaynağı silinsin mi?`)) return; await call("feedDelete", { id: f.id }); }
+    else { editId = f.id; $("fName").value = f.name; $("fType").value = f.type; $("fUrl").value = f.url; $("fTag").value = f.etiket; $("fItems").value = f.itemsPerRun; $("fInt").value = String(f.intervalMinutes); $("formTitle").textContent = "Kaynağı düzenle"; $("fCancel").classList.remove("hide"); say("formMsg", ""); tab("form"); return; }
+    await loadFeeds(); loadStatus();
+  } catch (err) { say("feedMsg", err.message, "e"); }
+});
+function resetForm() { editId = ""; ["fName", "fUrl", "fTag"].forEach((i) => ($(i).value = "")); $("fItems").value = 3; $("fType").value = "auto"; $("fInt").value = "60"; $("formTitle").textContent = "Yeni kaynak ekle"; $("fCancel").classList.add("hide"); }
+$("fCancel").onclick = () => { resetForm(); tab("feeds"); };
+$("fSave").onclick = () => busy($("fSave"), "formMsg", async () => {
+  await call("feedSave", { id: editId, name: $("fName").value, type: $("fType").value, url: $("fUrl").value, etiket: $("fTag").value, itemsPerRun: $("fItems").value, intervalMinutes: $("fInt").value });
+  resetForm(); say("formMsg", "Kaydedildi.", "k"); await loadFeeds(); loadStatus(); tab("feeds");
+});
+$("fTest").onclick = () => busy($("fTest"), "formMsg", async () => {
+  const r = await call("feedTest", { url: $("fUrl").value });
+  say("formMsg", r.count + " içerik bulundu: " + r.titles.join(" | "), "k");
+});
+async function loadLogs() {
+  try { const l = await call("logs"); $("logList").innerHTML = l.length ? l.map((x) => `<div class="log ${esc(x.status)}"><small>${esc(when(x.ts))} · ${esc(x.feed || "genel")}</small><div class="t">${esc(x.message)}</div></div>`).join("") : '<p class="hint">Henüz kayıt yok.</p>'; }
+  catch (e) { $("logList").textContent = e.message; }
+}
+async function loadSettings(st) {
+  const s = (st || await call("status")).settings;
+  $("sBlog").value = s.blogId; $("sTrig").value = String(s.tetikleyiciDk); $("sWait").value = s.postBeklemeSn; $("sAge").value = s.maxYasGun; $("sSrc").checked = !!s.kaynakEkle;
+}
+$("sSave").onclick = () => busy($("sSave"), "setMsg", async () => {
+  const s = await call("settingsSave", { blogId: $("sBlog").value, tetikleyiciDk: $("sTrig").value, postBeklemeSn: $("sWait").value, maxYasGun: $("sAge").value, kaynakEkle: $("sSrc").checked });
+  await loadSettings(); // kutuları sunucunun gerçekten kaydettiği değerlerle yenile
+  say("setMsg", "Ayarlar kaydedildi, zamanlayıcı güncellendi. Bekleme: " + s.postBeklemeSn + " sn (izin verilen 2–30).", "k"); loadStatus();
+});
+$("refresh").onclick = () => busy($("refresh"), "homeMsg", async () => { await loadAll(); say("homeMsg", ""); });
+$("runNow").onclick = () => busy($("runNow"), "homeMsg", async () => { await call("runNow"); say("homeMsg", "Bot birkaç saniye içinde arka planda başlayacak. Sonucu Günlük sekmesinde izleyin.", "k"); });
+$("blogTest").onclick = () => busy($("blogTest"), "homeMsg", async () => { const r = await call("blogTest"); say("homeMsg", `Bağlantı tamam: ${r.name} (${r.posts ?? "?"} yazı)`, "k"); });
+
+(async () => { if (API && TOKEN) { try { await call("status"); showApp(); return; } catch (e) {} } showLogin(); })();
+</script>
+</body>
+</html>
