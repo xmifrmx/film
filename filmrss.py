@@ -90,7 +90,7 @@ AI_MAX_CALLS = _int("AI_MAX_CALLS", 40)              # bir çalışmada en fazla
 AI_HOLD_RUNS = _int("AI_HOLD_RUNS", 2)               # yapay zekâ metni alınamayan yeni film en fazla bu kadar çalışma bekler; sonra güvenli makale yayınlanır
 SEO_TITLE_MAX = _int("SEO_TITLE_MAX", 60)            # Yoast SEO başlık uzunluğu (karakter)
 HOOK_MIN = 14                                        # başlık kancası en az bu kadar karakter olmalı, sığmıyorsa başlık yalnızca film adı olur
-BUILD_VERSION = 7          # makale HTML biçimi sürümü; artmışsa eski makaleler aynı kimlikle bir kez yeniden derlenir
+BUILD_VERSION = 8          # makale HTML biçimi sürümü; artmışsa eski makaleler aynı kimlikle bir kez yeniden derlenir
 IMG = "https://image.tmdb.org/t/p"
 
 COUNTRIES = {
@@ -614,6 +614,7 @@ def film_facts(d, kind, now):
          "directors": _people(d, ("Director",), 3), "writers": _people(d, ("Screenplay", "Writer"), 3), "cast": cast,
          "score": score, "votes": votes, "score_txt": f"{score:.1f}".replace(".", ",") if score else "",
          "votes_txt": num_tr(votes), "foreign": bool(d.get("_foreign"))}
+    f["upcoming"] = (rel > now.strftime("%Y-%m-%d")) if rel else (kind == "upcoming")   # vizyon tarihi gelecekte mi
     f["title_suffix"] = "" if tlower(title).endswith(("filmi", "film")) else " Filmi"
     f["hook_room"] = SEO_TITLE_MAX - len(title) - len(f["title_suffix"]) - 2      # "Ad Filmi, kanca" biçimi için kalan karakter
     blob_parts = [title, orig, f["overview"], f["tagline"], f["year"], f["rel_txt"], f["runtime"], str(f["minutes"]), "10",
@@ -662,17 +663,14 @@ def _clean_role(r):
     return "" if (not r or len(r) > 40 or _ROLE_BAD.search(r)) else r
 
 
+STATUS_HOOK = {True: ("çıkıyor", "vizyona giriyor"), False: ("vizyonda", "sinemalarda")}   # (öncelikli, yedek): yalnızca harf ve boşluk
+
+
 def fallback_hook(f):
-    genres = [g for g in f["genres"] if g in GENRE_TR][:2]
-    if not genres:
-        return ""
-    opts = []
-    for g in (tlower(join_tr(genres)), tlower(genres[0])):
-        tails = ["türünde bir hikâye", "türünde bir yapım", "türünde bir sinema deneyimi"]
-        first = pick(f["mid"], "hook", tails)
-        opts += [f"{g} {first}"] + [f"{g} {t}" for t in tails if t != first] + [f"{g} türünde"]
-    for h in opts:
-        if _HOOK_RE.fullmatch(h) and HOOK_MIN <= len(h) <= f["hook_room"] and "film" not in h:
+    """Başlık kancası: vizyon durumuna uygun, noktalamasız kısa ifade ('çıkıyor' / 'vizyonda'); sığmazsa boş."""
+    room = SEO_TITLE_MAX - len(clean_title(f["title"])) - 1
+    for h in STATUS_HOOK[bool(f.get("upcoming"))]:
+        if len(h) <= room:
             return h
     return ""
 
@@ -798,14 +796,22 @@ def title_case_tr(s):
     return " ".join(w if (i and w in _TITLE_SMALL) else _cap_tr(w) for i, w in enumerate(s.split()))
 
 
+def clean_title(name):
+    """Başlık için film adı: boşluklar sadeleşir, ' - ' gibi ayraçlar kalkar, sondaki işaretler atılır (adın kendi noktalaması korunur)."""
+    n = " ".join((name or "").split())
+    n = re.sub(r"\s+[-–—|]\s+", " ", n)
+    return n.rstrip(" .,;:!?-–—|/") or " ".join((name or "").split())
+
+
 def seo_title(f, hook=""):
-    """Yoast uyumlu başlık: 'Film Adı Filmi, Konuya Özgü Kanca' (en fazla SEO_TITLE_MAX karakter; sığmazsa yalnızca ad)."""
-    base = f"{f['title']}{f['title_suffix']}"
-    if hook and f["hook_room"] >= HOOK_MIN and len(hook) <= f["hook_room"]:
-        t = f"{base}, {title_case_tr(hook)}"
-        if len(t) <= SEO_TITLE_MAX:
-            return t
-    return base if len(base) <= SEO_TITLE_MAX else f["title"]
+    """Yoast uyumlu başlık: 'Film Adı çıkıyor' (virgül/tire/sembol yok, sonda işaret yok; en fazla SEO_TITLE_MAX karakter).
+    Kanca sığmazsa 'Film Adı Filmi', o da sığmazsa yalnızca film adı."""
+    name = clean_title(f["title"])
+    h = " ".join((hook or "").split()).strip(" ,.;:-–—|!?")
+    if h and len(name) + 1 + len(h) <= SEO_TITLE_MAX:
+        return f"{name} {h}"
+    base = name + ("" if tlower(name).endswith(("filmi", "film")) else " Filmi")
+    return base if len(base) <= SEO_TITLE_MAX else name
 
 
 def stars(score):

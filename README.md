@@ -4,7 +4,7 @@ TMDB verileriyle Türkiye'de vizyondaki ve yakında vizyona girecek filmler içi
 
 ## Özellikler
 
-- RSS öğe başlığı yalnızca filmin adıdır. SEO başlığı ayrıca `wpr:seoTitle` alanında tutulur.
+- RSS öğe başlığı yalnızca filmin adıdır. SEO başlığı ayrıca `wpr:seoTitle` alanında tutulur ve `Film Adı çıkıyor` (vizyon tarihi gelecekteyse) ya da `Film Adı vizyonda` biçimindedir; araya virgül/tire, sona işaret girmez, en fazla 60 karakterdir ve kanca sığmazsa kesilmez, yalnızca film adı kalır.
 - Türkçe film özeti, tür, Türkiye vizyon tarihi, süre, ülke, yönetmen ve senaryo bilgileri.
 - TMDB izleyici puanı ve oy sayısı; IMDb puanı olarak sunulmaz.
 - Üç sütunlu oyuncu kartları ve oyuncu fotoğrafları.
@@ -30,6 +30,10 @@ Yayın adresi:
 Depo adı `kullanici.github.io` biçimindeyse adres:
 
 `https://KULLANICI.github.io/rss.xml`
+
+## Sıfırlama uyarısı
+
+Actions'ta **Run workflow → reset** kutusu kaydı ve tüm makaleleri siler; bütün filmler baştan üretilir ve Blogger botu bunları **yinelenen yeni yazılar** olarak alır. Normal kullanımda işaretlemeyin.
 
 ## Otomatik çalışma
 
