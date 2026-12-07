@@ -72,6 +72,12 @@ jobs:
         env:
           IN_COUNT: ${{ inputs.count }}
           IN_RESET: ${{ inputs.reset }}
+          # Yalnızca üretim adımı için (testler varsayılan ayarlarla çalışır).
+          # Dünya çapı: Settings → Secrets and variables → Actions → Variables → FILM_REGIONS = WORLD (boşsa yalnızca TR)
+          REGIONS: ${{ vars.FILM_REGIONS }}
+          # Türkçe özeti kısa/afişi geç gelen filmler 3 günde kalıcı elenmesin: ~60 gün boyunca yeniden denenir
+          MAX_SKIP_ATTEMPTS: "120"
+          MIN_OVERVIEW_CHARS: "40"
         run: |
           mkdir -p data/content
           args=()
