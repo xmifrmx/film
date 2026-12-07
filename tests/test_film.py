@@ -18,7 +18,7 @@ _SAVED = {}
 _DEFAULTS = dict(VIDEO_MODE="iframe", MIN_OVERVIEW_CHARS=80, CAST_LIMIT=12, FEED_ITEMS=100, MAX_PAGES=3,
                  FILMS_PER_RUN=0, MAX_SKIP_ATTEMPTS=6, RECHECK_DAYS=7, CONTENT_KEEP_DAYS=30, MIN_VOTES=10,
                  REBUILD_PER_RUN=10, AI_REVISIONS=2, AI_MAX_CALLS=40, AI_HOLD_RUNS=2, SEO_TITLE_MAX=60, BUILD_VERSION=7,
-                 LISTS=("now_playing", "upcoming"))
+                 LISTS=("now_playing", "upcoming"), REGION="TR", REGIONS=("TR",))
 
 
 def setUpModule():
@@ -401,6 +401,52 @@ class TestClient(unittest.TestCase):
         with self.assertRaises(f.TmdbError):
             f.Api("k", opener=opener, sleep=lambda s: None, retries=4).get("/x")
         self.assertEqual(len(seen), 5)
+
+
+class _RegionApi:
+    """Bölgeye göre farklı liste döndüren sahte API (çok bölgeli toplama testi)."""
+    def __init__(self, by_region):
+        self.by_region, self.calls = by_region, []
+
+    def movie_list(self, kind, page=1, region=None):
+        self.calls.append((kind, region))
+        if isinstance(self.by_region.get(region), Exception):
+            raise self.by_region[region]
+        return {"results": [{"id": i, "adult": False} for i in self.by_region.get(region, [])], "total_pages": 1}
+
+
+class TestRegions(unittest.TestCase):
+    def setUp(self):
+        self._old = f.REGIONS, f.LISTS
+
+    def tearDown(self):
+        f.REGIONS, f.LISTS = self._old
+
+    def test_default_is_single_region(self):
+        self.assertEqual(f.REGIONS, (f.REGION,))
+
+    def test_multi_region_dedupes_ids(self):
+        f.REGIONS, f.LISTS = ("TR", "US"), ("now_playing",)
+        api = _RegionApi({"TR": [1, 2], "US": [2, 3]})
+        out, ok, errs = f.collect(api, lambda *_: None)
+        self.assertEqual([m for m, _ in out], [1, 2, 3])
+        self.assertEqual((ok, errs), (2, []))
+
+    def test_one_region_failure_keeps_others(self):
+        f.REGIONS, f.LISTS = ("TR", "US"), ("now_playing",)
+        api = _RegionApi({"TR": f.TmdbError("boom"), "US": [7]})
+        out, ok, errs = f.collect(api, lambda *_: None)
+        self.assertEqual([m for m, _ in out], [7])
+        self.assertEqual(ok, 1)
+        self.assertEqual(len(errs), 1)
+
+    def test_pause_env_override(self):
+        os.environ["TMDB_PAUSE"] = "0"
+        try:
+            self.assertEqual(f.Api("k").pause, 0.0)
+        finally:
+            os.environ.pop("TMDB_PAUSE", None)
+        self.assertEqual(f.Api("k").pause, 0.06)
 
 
 if __name__ == "__main__":
