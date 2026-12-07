@@ -60,7 +60,11 @@ CONTACT = os.environ.get("WIKI_CONTACT") or "https://github.com/xmifrmx/makale"
 USER_AGENT = f"FilmRSS/1.0 ({CONTACT}; GitHub Actions)"
 TMDB_API_KEY = (os.environ.get("TMDB_API_KEY") or "").strip()
 LANG = "tr-TR"
-REGION = "TR"
+REGION = (os.environ.get("REGION") or "TR").strip().upper()   # tarih/vizyon bölgesi (varsayılan TR)
+_WORLD = "TR,US,GB,DE,FR,ES,IT,JP,KR,IN,BR,MX,CA,AU"             # REGIONS=WORLD kısayolu: başlıca sinema pazarları
+_REG_RAW = (os.environ.get("REGIONS") or "").strip().upper()
+REGIONS = tuple(dict.fromkeys(                                   # sıra korunur, tekrarlar atılır; boşsa yalnızca REGION
+    x.strip() for x in (_WORLD if _REG_RAW == "WORLD" else _REG_RAW).split(",") if x.strip())) or (REGION,)
 LISTS = tuple(x.strip() for x in (os.environ.get("FILM_LISTS") or "now_playing,upcoming").split(",") if x.strip())
 LIST_LABEL = {"now_playing": "Vizyondakiler", "upcoming": "Yakında Vizyonda"}
 MAX_PAGES = _int("MAX_PAGES", 3)                    # her liste için en fazla sayfa (sayfa başına 20 film)
@@ -127,7 +131,8 @@ def _retry_after(err):
 class Api:
     BASE = "https://api.themoviedb.org/3"
 
-    def __init__(self, key, opener=None, sleep=time.sleep, retries=4, pause=0.06):
+    def __init__(self, key, opener=None, sleep=time.sleep, retries=4, pause=None):
+        pause = _float("TMDB_PAUSE", 0.06) if pause is None else pause
         self.key, self.sleep, self.retries, self.pause = (key or "").strip(), sleep, retries, pause
         self.open = opener or urllib.request.urlopen
 
@@ -160,8 +165,8 @@ class Api:
                 self.sleep(min(wait, 30))
         raise TmdbError(f"TMDB yanıt vermedi ({last}): {path}")
 
-    def movie_list(self, kind, page=1):
-        return self.get(f"/movie/{kind}", language=LANG, region=REGION, page=page)
+    def movie_list(self, kind, page=1, region=None):
+        return self.get(f"/movie/{kind}", language=LANG, region=region or REGION, page=page)
 
     def movie_overview_en(self, mid):
         """Türkçe konu özeti olmayan filmler için İngilizce özet (yalnızca özgün Türkçe metin yazdırmak için kaynak)."""
@@ -528,7 +533,7 @@ def ai_user_prompt(facts, feedback=""):
     lines = [f"Ad: {f['title']}"]
     if f["orig"]:
         lines.append(f"Özgün ad: {f['orig']}")
-    for lbl, val in (("Yıl", f["year"]), ("Vizyon tarihi (Türkiye)", f["rel_txt"]), ("Süre", f["runtime"]),
+    for lbl, val in (("Yıl", f["year"]), ("Vizyon tarihi (Türkiye)" if REGION == "TR" else "Vizyon tarihi", f["rel_txt"]), ("Süre", f["runtime"]),
                      ("Türler", ", ".join(f["genres"])), ("Yapımcı ülke", ", ".join(f["countries"])),
                      ("Slogan", f["tagline"]), ("Yönetmen", ", ".join(f["directors"])), ("Senaryo", ", ".join(f["writers"]))):
         if val:
@@ -1011,7 +1016,7 @@ def build_article(d, kind, now, keep=None, ai=None, final=True, text=None, log=p
         'Film bilgileri ve görseller The Movie Database (TMDB) verilerinden derlenmiştir. '
         '<a href="https://www.themoviedb.org/" rel="noopener noreferrer" target="_blank" '
         'style="color:#526b92;text-decoration:underline;">TMDB</a> bağımsız bir veri kaynağıdır; '
-        'Bu ürün TMDB API’sini kullanır; TMDB tarafından onaylanmamış veya sertifikalandırılmamıştır.</div>'
+        'bu ürün TMDB API’sini kullanır; TMDB tarafından onaylanmamış veya sertifikalandırılmamıştır.</div>'
     )
     out.append('</div>')
     body = "\n".join(out) + "\n"
@@ -1171,21 +1176,22 @@ def collect(api, log):
     """Vizyondaki + yakında vizyona girecek film kimlikleri (tekrarsız). -> (liste, başarılı_liste_sayısı, hatalar)"""
     out, seen, ok, errors = [], set(), 0, []
     for kind in LISTS:
-        try:
-            page, total = 1, 1
-            while page <= min(total, MAX_PAGES):
-                j = api.movie_list(kind, page)
-                total = int(j.get("total_pages") or 1)
-                for m in j.get("results", []):
-                    mid = m.get("id")
-                    if mid and not m.get("adult") and mid not in seen:
-                        seen.add(mid)
-                        out.append((mid, kind))
-                page += 1
-            ok += 1
-        except TmdbError as e:
-            log(f"::warning::{kind} listesi alınamadı: {e}")
-            errors.append(str(e))
+        for region in REGIONS:
+            try:
+                page, total = 1, 1
+                while page <= min(total, MAX_PAGES):
+                    j = api.movie_list(kind, page) if len(REGIONS) == 1 else api.movie_list(kind, page, region=region)
+                    total = int(j.get("total_pages") or 1)
+                    for m in j.get("results", []):
+                        mid = m.get("id")
+                        if mid and not m.get("adult") and mid not in seen:
+                            seen.add(mid)
+                            out.append((mid, kind))
+                    page += 1
+                ok += 1
+            except TmdbError as e:
+                log(f"::warning::{kind} listesi alınamadı ({region}): {e}")
+                errors.append(str(e))
     return out, ok, errors
 
 
@@ -1314,6 +1320,12 @@ def run(root=None, api=None, now=None, limit=None, log=print, ai=_AUTO, reset=Fa
 
     in_feed = write_feed(root, arts, now, log)
     store_save(root, data)
+    if skips:                                              # teşhis: neden yeni film çıkmıyor?
+        why = {}
+        for v in skips.values():
+            why[v.get("r", "?")] = why.get(v.get("r", "?"), 0) + 1
+        dead = sum(1 for v in skips.values() if v.get("n", 0) >= MAX_SKIP_ATTEMPTS)
+        log(f"TEŞHİS elenen={len(skips)} kalıcı_elenen={dead} nedenler={why} (MAX_SKIP_ATTEMPTS={MAX_SKIP_ATTEMPTS}, MIN_OVERVIEW_CHARS={MIN_OVERVIEW_CHARS})")
     log(f"ÖZET yeni={len(new)} tamamlanan={updated} rss_öğe={in_feed} toplam_kayıt={len(arts)} beklemede={held} "
         f"ai_istek={ai.calls if ai else 0} bekleyen_atlanan={sum(1 for v in skips.values() if v.get('n', 0) < MAX_SKIP_ATTEMPTS)}")
     return {"new": len(new), "updated": updated, "in_feed": in_feed, "errors": errors, "lists_ok": lists_ok, "held": held}

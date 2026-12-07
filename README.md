@@ -42,7 +42,17 @@ Depo adı `kullanici.github.io` biçimindeyse adres:
 - `FILMS_PER_RUN`: Bir çalışmada alınacak yeni film sayısı; `0` sınırsızdır.
 - `FEED_ITEMS`: RSS içinde tutulacak en yeni öğe sayısı.
 - `MIN_VOTES`: Puan gösterilmeden önce gereken en az TMDB oyu.
+- `REGION`: Vizyon tarihi bölgesi (varsayılan `TR`).
+- `REGIONS`: Film listeleri için bölgeler. Boşsa yalnızca `REGION`; `WORLD` başlıca 14 pazarı (TR, US, GB, DE, FR, ES, IT, JP, KR, IN, BR, MX, CA, AU) tarar; ya da `TR,US,GB` gibi kendi listenizi yazın. Actions'ta **Variables → `FILM_REGIONS`** olarak tanımlanır.
+- `MAX_SKIP_ATTEMPTS` / `MIN_OVERVIEW_CHARS`: Türkçe özeti kısa ya da afişi olmayan filmler bu kadar çalışma boyunca yeniden denenir (iş akışında 120 ve 40). Günlükteki `TEŞHİS` satırı kaç filmin hangi nedenle elendiğini gösterir.
+- `TMDB_PAUSE`: İstekler arası bekleme saniyesi (varsayılan `0.06`).
 - `AI_API_KEY`: İsteğe bağlıdır. Mevcut iş akışında yapay zekâ özelliği etkin değildir; etkinleştirmek için GitHub Models izinleri ve iş akışı yapılandırması ayrıca düzenlenmelidir.
+
+## Veri kaynağı seçimi
+
+TMDB bu iş için en uygun ücretsiz kaynaktır: günlük istek sınırı yoktur (yalnızca saniyede yaklaşık 40 istek yumuşak sınırı vardır), dünya çapında vizyon listesi, Türkçe özet, afiş, oyuncu fotoğrafı ve fragman verir. OMDb ücretsiz anahtarla günde 1.000 istekle sınırlıdır ve vizyon listesi vermez. IMDb veri setleri yalnızca ticari olmayan kullanım içindir; özet, afiş ve vizyon listesi içermez. Wikidata anahtarsızdır ama yeni filmlerde seyrek ve özetsizdir.
+
+Dünya çapı modunda Türkçe özeti olmayan filmler, ilk koşuldaki gibi atlanır ve sonraki çalışmalarda yeniden denenir.
 
 ## Veri ve kapsam notları
 
