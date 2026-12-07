@@ -10,7 +10,7 @@ on:
         description: "Bu çalışmada en fazla yeni film (boş = sınırsız)"
         required: false
       reset:
-        description: "Eski RSS içeriklerinin TAMAMINI sil ve güncel biçimle sıfırdan kur (yalnızca bir kez işaretleyin)"
+        description: "DİKKAT: Kayıt silinir, TÜM filmler yeniden üretilir ve Blogger'a YİNELENEN yazılar olarak gelir. Normalde İŞARETLEMEYİN."
         type: boolean
         default: false
 
