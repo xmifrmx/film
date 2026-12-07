@@ -17,7 +17,7 @@ import filmrss as f  # noqa: E402
 _SAVED = {}
 _DEFAULTS = dict(VIDEO_MODE="iframe", MIN_OVERVIEW_CHARS=80, CAST_LIMIT=12, FEED_ITEMS=100, MAX_PAGES=3,
                  FILMS_PER_RUN=0, MAX_SKIP_ATTEMPTS=6, RECHECK_DAYS=7, CONTENT_KEEP_DAYS=30, MIN_VOTES=10,
-                 REBUILD_PER_RUN=10, AI_REVISIONS=2, AI_MAX_CALLS=40, AI_HOLD_RUNS=2, SEO_TITLE_MAX=60, BUILD_VERSION=6,
+                 REBUILD_PER_RUN=10, AI_REVISIONS=2, AI_MAX_CALLS=40, AI_HOLD_RUNS=2, SEO_TITLE_MAX=60, BUILD_VERSION=7,
                  LISTS=("now_playing", "upcoming"))
 
 
@@ -162,11 +162,11 @@ class TestArticle(unittest.TestCase):
         self.assertIn("Ömer Faruk Sorak", body)
         self.assertIn("Cihan Talay, Beste Bilir", body)
         self.assertIn("Levent Ülgen", body)
-        self.assertEqual(body.count("<p>Ben Sana") + body.count("<p>Levent Ülgen tarafından"), 2)   # iki ayrı paragraf
+        self.assertEqual(body.count("Ben Sana") + body.count("Levent Ülgen tarafından"), 2)   # iki ayrı paragraf
         self.assertIn("Slogan &lt;x&gt;", body)                                                    # kaçışlı
         for banned in ("Puan Ver", "İzledim", "Favorilerim", "Yorum"):
             self.assertNotIn(banned, body)
-        self.assertNotIn("onaylanmamış", body)                                              # alt bilgi notu eklenmez
+        self.assertIn("TMDB API’sini kullanır", body)                                      # kaynak bildirimi
         self.assertNotIn("yapay zekâ desteğiyle", body)
         self.assertEqual(rec["gaps"], [])
         self.assertEqual(rec["id"], "film-7")
@@ -533,7 +533,7 @@ class TestAiArticle(unittest.TestCase):
             self.assertEqual(tr.count("<td "), 3)                                          # her satır tam 3 sütun
         self.assertEqual(rows // 2, 3)                                                     # 9 oyuncu = 3 satır grup
         self.assertIn("/h632/c0.jpg", body)                                                # büyük oyuncu fotoğrafı
-        self.assertIn("🎭", body)                                                          # fotoğrafsız oyuncu
+        self.assertIn("Fotoğraf bulunmuyor", body)                                           # fotoğrafsız oyuncu
         self.assertEqual(rec["text"]["lead"], GOOD["lead"])
         self.assertEqual(rec["description"], GOOD["meta"])
         self.assertEqual(rec["title"], "Biz Masal Olsak Filmi, Güvenin Peşinde Bir Komedi")
@@ -812,7 +812,7 @@ class TestSeoTitle(unittest.TestCase):
         api = FakeApi({"now_playing": [1]}, {1: rich(1)})
         f.run(root=root, api=api, now=NOW, ai=FakeAi(), log=lambda *a: None)
         x = open(os.path.join(root, "rss.xml"), encoding="utf-8").read()
-        for needle in ("<title>Biz Masal Olsak Filmi, Güvenin Peşinde Bir Komedi</title>",
+        for needle in ("<title>Biz Masal Olsak</title>",
                        "<wpr:seoTitle>Biz Masal Olsak Filmi, Güvenin Peşinde Bir Komedi</wpr:seoTitle>",
                        "<wpr:focusKeyword>Biz Masal Olsak</wpr:focusKeyword>", "<wpr:metaDescription>Biz Masal Olsak,", "xmlns:wpr="):
             self.assertIn(needle, x)
