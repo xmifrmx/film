@@ -86,7 +86,7 @@ AI_MAX_CALLS = _int("AI_MAX_CALLS", 40)              # bir çalışmada en fazla
 AI_HOLD_RUNS = _int("AI_HOLD_RUNS", 2)               # yapay zekâ metni alınamayan yeni film en fazla bu kadar çalışma bekler; sonra güvenli makale yayınlanır
 SEO_TITLE_MAX = _int("SEO_TITLE_MAX", 60)            # Yoast SEO başlık uzunluğu (karakter)
 HOOK_MIN = 14                                        # başlık kancası en az bu kadar karakter olmalı, sığmıyorsa başlık yalnızca film adı olur
-BUILD_VERSION = 6          # makale HTML biçimi sürümü; artmışsa eski makaleler aynı kimlikle bir kez yeniden derlenir
+BUILD_VERSION = 7          # makale HTML biçimi sürümü; artmışsa eski makaleler aynı kimlikle bir kez yeniden derlenir
 IMG = "https://image.tmdb.org/t/p"
 
 COUNTRIES = {
@@ -813,25 +813,50 @@ def score_label(score):
 
 
 def cast_grid(cast, cols=3):
-    """Oyuncular: üçerli sıra. Her grup için fotoğraf satırı + ad/rol satırı (fotoğraflar ad uzunluğundan etkilenmez)."""
+    """Oyuncuları üç sütunlu kartlarda, fotoğraf ve ad/rol satırlarını ayırarak sunar."""
     rows = []
     for i in range(0, len(cast), cols):
         chunk = cast[i:i + cols]
-        pics, names = [], []
+        pictures, identities = [], []
         for c in chunk:
             name, role = esc(c["name"]), esc(c["role"])
-            pics.append((f'<img alt="{name}" height="315" src="{IMG}/h632{c["pic"]}" width="210" '
-                         'style="max-width: 100%; height: auto; border-radius: 10px;" />') if c["pic"]
-                        else '<span style="font-size: 64px;">🎭</span>')
-            names.append(f"<b>{name}</b>" + (f'<br /><i style="color: #5a6b94;">{role}</i>' if role else ""))
-        pad = cols - len(chunk)
-        pics += ["&nbsp;"] * pad
-        names += ["&nbsp;"] * pad
-        cell = 'align="center" valign="top" style="width: 33%; padding: 8px 6px; text-align: center;"'
-        rows.append("<tr>" + "".join(f"<td {cell}>{x}</td>" for x in pics) + "</tr>")
-        rows.append("<tr>" + "".join(f"<td {cell}>{x}</td>" for x in names) + "</tr>")
-    return ('<table border="0" cellpadding="0" cellspacing="0" style="width: 100%; table-layout: fixed;"><tbody>\n'
-            + "\n".join(rows) + "\n</tbody></table>")
+            if c["pic"]:
+                portrait = (
+                    f'<img alt="{name}" height="180" loading="lazy" decoding="async" '
+                    f'src="{IMG}/h632{c["pic"]}" width="120" '
+                    'style="display:block;width:100%;max-width:120px;height:auto;'
+                    'margin:0 auto;border-radius:12px;object-fit:cover;" />'
+                )
+            else:
+                portrait = (
+                    '<div style="width:100%;max-width:120px;min-height:150px;margin:0 auto;'
+                    'display:flex;align-items:center;justify-content:center;background:#edf1f7;'
+                    'border:1px solid #dce3ed;border-radius:12px;color:#667085;font-size:12px;'
+                    'line-height:1.4;padding:10px;">Fotoğraf bulunmuyor</div>'
+                )
+            pictures.append(
+                '<td align="center" valign="bottom" style="width:33.333%;padding:12px 7px 5px;'
+                'vertical-align:bottom;background:#f7f9fc;border:1px solid #e7ecf3;border-bottom:0;'
+                'border-radius:12px 12px 0 0;">' + portrait + '</td>'
+            )
+            identities.append(
+                '<td align="center" valign="top" style="width:33.333%;padding:8px 7px 12px;'
+                'vertical-align:top;background:#f7f9fc;border:1px solid #e7ecf3;border-top:0;'
+                'border-radius:0 0 12px 12px;">'
+                f'<div style="color:#17243b;font-size:14px;line-height:1.4;"><b>{name}</b></div>'
+                + (f'<div style="color:#667085;font-size:12px;line-height:1.45;margin-top:4px;">{role}</div>' if role else '')
+                + '</td>'
+            )
+        while len(pictures) < cols:
+            pictures.append('<td style="width:33.333%;padding:6px;"></td>')
+            identities.append('<td style="width:33.333%;padding:6px;"></td>')
+        rows.append('<tr>' + ''.join(pictures) + '</tr>')
+        rows.append('<tr>' + ''.join(identities) + '</tr>')
+    return (
+        '<table role="presentation" border="0" cellpadding="0" cellspacing="8" '
+        'style="width:100%;table-layout:fixed;border-collapse:separate;border-spacing:8px;">'
+        '<tbody>\n' + '\n'.join(rows) + '\n</tbody></table>'
+    )
 
 
 def build_article(d, kind, now, keep=None, ai=None, final=True, text=None, log=print):
@@ -870,24 +895,46 @@ def build_article(d, kind, now, keep=None, ai=None, final=True, text=None, log=p
     link = f"https://www.themoviedb.org/movie/{mid}"
     hero_src = f"{IMG}/w1280{back}" if back else f"{IMG}/w780{poster}"
     hero_dim = (1280, 720) if back else (780, 1170)
-    out = [f'<div class="separator" style="clear: both; text-align: center; margin-bottom: 1.2em;">'
-           f'<a href="{IMG}/original{back or poster}" rel="noopener" target="_blank">'
-           f'<img alt="{t}{" filminden bir kare" if back else " afişi"}" border="0" height="{hero_dim[1]}" src="{hero_src}" '
-           f'style="max-width: 100%; height: auto; border-radius: 12px; box-shadow: 0 6px 22px rgba(11, 63, 192, .25);" '
-           f'width="{hero_dim[0]}" /></a></div>']
-    out.append(f'<p style="font-size: 1.12em; line-height: 1.65;"><b>{esc(text["lead"], quote=False)}</b></p>')
+    out = [
+        f'<div class="separator" style="clear:both;text-align:center;margin:0 0 22px;">'
+        f'<a href="{IMG}/original{back or poster}" rel="noopener noreferrer" target="_blank">'
+        f'<img alt="{t}{" filminden bir kare" if back else " afişi"}" decoding="async" height="{hero_dim[1]}" src="{hero_src}" '
+        f'style="display:block;width:100%;max-width:100%;height:auto;margin:0 auto;border:0;'
+        f'border-radius:16px;box-shadow:0 12px 34px rgba(18,35,65,.16);" '
+        f'width="{hero_dim[0]}" /></a></div>',
+        '<div class="bb-film-article" style="max-width:900px;margin:0 auto;color:#263247;'
+        'font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.75;">',
+        '<p style="display:inline-block;margin:0 0 14px;padding:5px 11px;background:#edf3ff;'
+        'border:1px solid #d9e5ff;border-radius:999px;color:#244f9e;font-size:11px;'
+        'font-weight:700;letter-spacing:1px;">SİNEMA REHBERİ · FİLM DOSYASI</p>'
+    ]
+    out.append(
+        '<div style="margin:0 0 22px;padding:18px 20px;background:#f5f8fd;'
+        'border:1px solid #e4ebf5;border-left:4px solid #315da8;border-radius:12px;">'
+        f'<p style="margin:0;color:#25344d;font-size:17px;line-height:1.8;font-weight:600;">'
+        f'{esc(text["lead"], quote=False)}</p></div>'
+    )
     tag = f["tagline"]
     if tag:
         out.append(f"<blockquote><p><i>{esc(tag, quote=False)}</i></p></blockquote>")
 
     # --- TMDB puanı
     if f["score"]:
-        out.append('<p style="text-align: center; font-size: 1.25em; margin: 1em 0;">'
-                   f'<b style="color: #f5a623; letter-spacing: 2px;">{stars(f["score"])}</b><br />'
-                   f'<b style="font-size: 1.5em; color: #0b3fc0;">{f["score_txt"]} / 10</b><br />'
-                   f'<small>TMDB izleyici puanı · {f["votes_txt"]} oy · {score_label(f["score"])}</small></p>')
+        out.append(
+            '<div style="margin:22px 0;padding:18px;text-align:center;background:#101d33;'
+            'border:1px solid #263a5b;border-radius:14px;color:#fff;">'
+            f'<div style="color:#f5c76a;font-size:20px;letter-spacing:3px;line-height:1.4;">{stars(f["score"])}</div>'
+            f'<div style="margin:3px 0;color:#fff;font-size:30px;line-height:1.25;font-weight:700;">'
+            f'{f["score_txt"]}<span style="font-size:14px;color:#c6d1e2;"> / 10</span></div>'
+            f'<div style="color:#c6d1e2;font-size:12px;">TMDB izleyici puanı · {f["votes_txt"]} oy · '
+            f'{score_label(f["score"])}</div></div>'
+        )
     else:
-        out.append('<p style="text-align: center; margin: 1em 0;"><b>TMDB Puanı:</b> Henüz yeterli oy yok</p>')
+        out.append(
+            '<div style="margin:22px 0;padding:14px 16px;text-align:center;background:#f5f7fa;'
+            'border:1px solid #e4e8ef;border-radius:12px;color:#667085;">'
+            '<b style="color:#344054;">TMDB puanı:</b> Henüz yeterli oy bulunmuyor</div>'
+        )
 
     # --- film bilgileri (afiş solda, bilgiler sağda)
     facts_txt = " • ".join(x for x in (f["year"], f["runtime"], ", ".join(f["countries"][:2])) if x)
@@ -897,7 +944,8 @@ def build_article(d, kind, now, keep=None, ai=None, final=True, text=None, log=p
         rows.append(("Diğer Adı", f["orig"]))
     rows += [("Yönetmen", ", ".join(f["directors"])), ("Senarist", ", ".join(f["writers"]))]
     rows = [(a, b) for a, b in rows if b]
-    out.append(f"<h2>{t} Film Bilgileri</h2>")
+    out.append(f'<h2 style="margin:30px 0 14px;padding:0 0 9px;border-bottom:2px solid #e8edf5;'
+               f'color:#172b4d;font-size:22px;line-height:1.35;font-weight:700;">{t} Film Bilgileri</h2>')
     trs = []
     for i, (lbl, val) in enumerate(rows):
         pic = ""
@@ -911,8 +959,10 @@ def build_article(d, kind, now, keep=None, ai=None, final=True, text=None, log=p
     out.append('<table border="0" cellpadding="0" cellspacing="0" style="width: 100%;"><tbody>\n' + "\n".join(trs) + "\n</tbody></table>")
 
     # --- konu (özgün özet) + fragman
-    out.append(f"<h2>{t} Konusu</h2>")
-    out += [f"<p>{esc(p, quote=False)}</p>" for p in text["synopsis"]]
+    out.append(f'<h2 style="margin:30px 0 14px;padding:0 0 9px;border-bottom:2px solid #e8edf5;'
+               f'color:#172b4d;font-size:22px;line-height:1.35;font-weight:700;">{t} Konusu</h2>')
+    out += [f'<p style="margin:0 0 15px;color:#344054;font-size:16px;line-height:1.85;">'
+            f'{esc(p, quote=False)}</p>' for p in text["synopsis"]]
     tr = pick_trailer(d)
     if tr:
         k = tr["key"]
@@ -925,9 +975,12 @@ def build_article(d, kind, now, keep=None, ai=None, final=True, text=None, log=p
                       f'{t} fragmanını YouTube\'da izle</a></p>')
         else:                            # gömülü YouTube VİDEO oynatıcısı: Blogger'ın kendi video kodu (stil silinse de görünür, stil varsa 16:9 sığar)
             video = ('<div class="separator" style="clear: both; text-align: center; margin: 12px 0;">'
-                     '<iframe allowfullscreen="" class="BLOG_video_class" frameborder="0" height="360" loading="lazy" '
+                     '<iframe allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" '
+                     'allowfullscreen="" class="BLOG_video_class" frameborder="0" height="360" loading="lazy" '
                      f'src="https://www.youtube.com/embed/{k}" '
-                     'style="width: 100%; max-width: 640px; height: auto; aspect-ratio: 16 / 9; border: 0;" '
+                     'referrerpolicy="strict-origin-when-cross-origin" '
+                     'style="display:block;width:100%;max-width:720px;height:auto;aspect-ratio: 16 / 9;'
+                     'margin:0 auto;border:0;border-radius:10px;" '
                      f'title="{t} fragmanı" width="640" youtube-src-id="{k}"></iframe></div>')
         out.append(video)
     else:
@@ -943,7 +996,8 @@ def build_article(d, kind, now, keep=None, ai=None, final=True, text=None, log=p
         out.append(f"<h3>Kimler İzlemeli?</h3>\n<p>{esc(text['audience'], quote=False)}</p>")
 
     # --- oyuncular (üçerli sıra)
-    out.append(f"<h2>{t} Oyuncuları</h2>")
+    out.append(f'<h2 style="margin:30px 0 14px;padding:0 0 9px;border-bottom:2px solid #e8edf5;'
+               f'color:#172b4d;font-size:22px;line-height:1.35;font-weight:700;">{t} Oyuncuları</h2>')
     if f["cast"]:
         out.append("<p>Kadronun ilk sıralarında yer alan oyuncular ve canlandırdıkları karakterler:</p>")
         out.append(cast_grid(f["cast"]))
@@ -951,6 +1005,15 @@ def build_article(d, kind, now, keep=None, ai=None, final=True, text=None, log=p
         gaps.append("oyuncu")
         out.append("<p>Oyuncu bilgisi henüz yayınlanmadı.</p>")
 
+    out.append(
+        '<div style="margin:28px 0 0;padding:13px 15px;border-top:1px solid #e6ebf2;'
+        'color:#7a8495;font-size:11px;line-height:1.6;">'
+        'Film bilgileri ve görseller The Movie Database (TMDB) verilerinden derlenmiştir. '
+        '<a href="https://www.themoviedb.org/" rel="noopener noreferrer" target="_blank" '
+        'style="color:#526b92;text-decoration:underline;">TMDB</a> bağımsız bir veri kaynağıdır; '
+        'Bu ürün TMDB API’sini kullanır; TMDB tarafından onaylanmamış veya sertifikalandırılmamıştır.</div>'
+    )
+    out.append('</div>')
     body = "\n".join(out) + "\n"
 
     stamp = lambda dt: dt.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -995,7 +1058,7 @@ def build_rss(records, contents, now):
         cats = "".join(f"      <category>{escape(xml_clean(c))}</category>\n" for c in r["categories"])
         items.append(
             "    <item>\n"
-            f"      <title>{escape(xml_clean(r['title']))}</title>\n"
+            f"      <title>{escape(xml_clean(r.get('keyword') or r['title']))}</title>\n"
             f"      <link>{escape(r['link'])}</link>\n"
             f"      <guid isPermaLink=\"false\">{escape(r['id'])}</guid>\n"
             f"      <pubDate>{rfc822(_dt(r['pub']))}</pubDate>\n"
