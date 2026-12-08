@@ -4,7 +4,7 @@ TMDB verileriyle Türkiye'de vizyondaki ve yakında vizyona girecek filmler içi
 
 ## Özellikler
 
-- RSS öğe başlığı yalnızca filmin adıdır. SEO başlığı ayrıca `wpr:seoTitle` alanında tutulur ve `Film Adı çıkıyor` (vizyon tarihi gelecekteyse) ya da `Film Adı vizyonda` biçimindedir; araya virgül/tire, sona işaret girmez, en fazla 60 karakterdir ve kanca sığmazsa kesilmez, yalnızca film adı kalır.
+- RSS öğe başlığı yalnızca filmin adıdır. SEO başlığı ayrıca `wpr:seoTitle` alanında tutulur ve 50–60 karakterdir (`SEO_TITLE_MIN`/`SEO_TITLE_MAX`): `Film Adı çıkıyor fragman konusu ve oyuncuları` (vizyon tarihi gelecekteyse) ya da `Film Adı vizyonda ...`. Sonda yalnızca makalede gerçekten bulunan bölümler (fragman, oyuncular) anılır; araya virgül/tire, sona işaret girmez. Ad 60 karakterden uzunsa kesilmez.
 - Türkçe film özeti, tür, Türkiye vizyon tarihi, süre, ülke, yönetmen ve senaryo bilgileri.
 - TMDB izleyici puanı ve oy sayısı; IMDb puanı olarak sunulmaz.
 - Üç sütunlu oyuncu kartları ve oyuncu fotoğrafları.

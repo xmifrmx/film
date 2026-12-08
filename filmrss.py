@@ -65,6 +65,8 @@ _WORLD = "TR,US,GB,DE,FR,ES,IT,JP,KR,IN,BR,MX,CA,AU"             # REGIONS=WORLD
 _REG_RAW = (os.environ.get("REGIONS") or "").strip().upper()
 REGIONS = tuple(dict.fromkeys(                                   # sıra korunur, tekrarlar atılır; boşsa yalnızca REGION
     x.strip() for x in (_WORLD if _REG_RAW == "WORLD" else _REG_RAW).split(",") if x.strip())) or (REGION,)
+if len(REGIONS) > 1:                                                               # dünya çapı modunda kanal açıklaması da buna uysun
+    SITE_DESC = SITE_DESC.replace("Türkiye'de", "Dünya genelinde")
 LISTS = tuple(x.strip() for x in (os.environ.get("FILM_LISTS") or "now_playing,upcoming").split(",") if x.strip())
 LIST_LABEL = {"now_playing": "Vizyondakiler", "upcoming": "Yakında Vizyonda"}
 MAX_PAGES = _int("MAX_PAGES", 3)                    # her liste için en fazla sayfa (sayfa başına 20 film)
@@ -88,9 +90,10 @@ AI_TIMEOUT = _int("AI_TIMEOUT", 120)
 AI_REVISIONS = _int("AI_REVISIONS", 2)               # doğrulamadan geçmeyen metin için en fazla yeniden yazım
 AI_MAX_CALLS = _int("AI_MAX_CALLS", 40)              # bir çalışmada en fazla yapay zekâ isteği
 AI_HOLD_RUNS = _int("AI_HOLD_RUNS", 2)               # yapay zekâ metni alınamayan yeni film en fazla bu kadar çalışma bekler; sonra güvenli makale yayınlanır
+SEO_TITLE_MIN = _int("SEO_TITLE_MIN", 50)             # SEO başlığı en az bu kadar karakter (harf, boşluk, noktalama dahil)
 SEO_TITLE_MAX = _int("SEO_TITLE_MAX", 60)            # Yoast SEO başlık uzunluğu (karakter)
-HOOK_MIN = 14                                        # başlık kancası en az bu kadar karakter olmalı, sığmıyorsa başlık yalnızca film adı olur
-BUILD_VERSION = 8          # makale HTML biçimi sürümü; artmışsa eski makaleler aynı kimlikle bir kez yeniden derlenir
+HOOK_MIN = 14                                        # yapay zekâ başlık kancası en az bu kadar karakter olmalı (sığmıyorsa kanca istenmez)
+BUILD_VERSION = 10          # makale HTML biçimi sürümü; artmışsa eski makaleler aynı kimlikle bir kez yeniden derlenir
 IMG = "https://image.tmdb.org/t/p"
 
 COUNTRIES = {
@@ -615,8 +618,9 @@ def film_facts(d, kind, now):
          "score": score, "votes": votes, "score_txt": f"{score:.1f}".replace(".", ",") if score else "",
          "votes_txt": num_tr(votes), "foreign": bool(d.get("_foreign"))}
     f["upcoming"] = (rel > now.strftime("%Y-%m-%d")) if rel else (kind == "upcoming")   # vizyon tarihi gelecekte mi
+    f["has_trailer"], f["has_cast"] = bool(pick_trailer(d)), bool(cast)
     f["title_suffix"] = "" if tlower(title).endswith(("filmi", "film")) else " Filmi"
-    f["hook_room"] = SEO_TITLE_MAX - len(title) - len(f["title_suffix"]) - 2      # "Ad Filmi, kanca" biçimi için kalan karakter
+    f["hook_room"] = SEO_TITLE_MAX - len(title) - len(f["title_suffix"]) - 2      # yapay zekâ kancası için ayrılan azami uzunluk (SEO_TITLE_MAX içinde kalması için temkinli hesap)
     blob_parts = [title, orig, f["overview"], f["tagline"], f["year"], f["rel_txt"], f["runtime"], str(f["minutes"]), "10",
                   " ".join(f["genres"]), " ".join(f["countries"]), " ".join(f["directors"]), " ".join(f["writers"]),
                   " ".join(c["name"] + " " + c["role"] for c in cast)]
@@ -803,15 +807,50 @@ def clean_title(name):
     return n.rstrip(" .,;:!?-–—|/") or " ".join((name or "").split())
 
 
+def _title_tails(f):
+    """Başlık sonu: yalnızca makalede gerçekten bulunan bölümler anılır (uzundan kısaya)."""
+    t, c = f.get("has_trailer"), f.get("has_cast")
+    if t and c:
+        return ("fragman konusu ve oyuncu kadrosu", "fragman konusu ve oyuncuları", "fragman ve konusu",
+                "fragman konusu", "fragman", "")
+    if t:
+        return ("fragman konusu ve film bilgileri", "fragman ve konusu", "fragman konusu", "fragman", "")
+    if c:
+        return ("konusu oyuncu kadrosu ve film bilgileri", "konusu ve oyuncu kadrosu", "konusu ve oyuncuları",
+                "konusu ve kadrosu", "konusu", "")
+    return ("konusu ve tüm film bilgileri", "konusu ve film bilgileri", "konusu ve detayları", "konusu", "")
+
+
+def _title_candidates(f, name, hook=""):
+    """Aday başlıklar, tercih sırasıyla: önce (varsa) yapay zekâ kancası, sonra vizyon durumu ifadeleri."""
+    own = " ".join((hook or "").split()).strip(" ,.;:-–—|!?")
+    status = list(STATUS_HOOK[bool(f.get("upcoming"))])
+    groups = [[own]] if own and own not in status else []
+    groups.append(([own] if own in status else []) + [h for h in status if h != own])
+    out = []
+    for group in groups:
+        for tail in _title_tails(f):
+            for h in group:
+                forms = [f"{name} {h}"]
+                if not tlower(name).endswith(("film", "filmi")):          # 'Gece Filmi filmi' gibi yinelenen sözcük olmasın
+                    forms.append(f"{name} filmi {h}")
+                    if h == "çıkıyor":
+                        forms.append(f"{name} filmi ne zaman çıkıyor")
+                out += [x + (f" {tail}" if tail else "") for x in forms]
+    return out + [name]
+
+
 def seo_title(f, hook=""):
-    """Yoast uyumlu başlık: 'Film Adı çıkıyor' (virgül/tire/sembol yok, sonda işaret yok; en fazla SEO_TITLE_MAX karakter).
-    Kanca sığmazsa 'Film Adı Filmi', o da sığmazsa yalnızca film adı."""
+    """Yoast uyumlu SEO başlığı: SEO_TITLE_MIN–SEO_TITLE_MAX karakter (50–60), araya/sona işaret girmez.
+    Örnek: 'Rafadan Tayfa: Gordion çıkıyor fragman konusu ve oyuncuları'. Aralığa giren en zengin biçim seçilir;
+    hiçbiri girmezse en uzun sığan biçim, o da yoksa yalnızca film adı (ad asla kesilmez)."""
     name = clean_title(f["title"])
-    h = " ".join((hook or "").split()).strip(" ,.;:-–—|!?")
-    if h and len(name) + 1 + len(h) <= SEO_TITLE_MAX:
-        return f"{name} {h}"
-    base = name + ("" if tlower(name).endswith(("filmi", "film")) else " Filmi")
-    return base if len(base) <= SEO_TITLE_MAX else name
+    cands = _title_candidates(f, name, hook)
+    for c in cands:
+        if SEO_TITLE_MIN <= len(c) <= SEO_TITLE_MAX:
+            return c
+    fit = [c for c in cands if len(c) <= SEO_TITLE_MAX]
+    return max(fit, key=len) if fit else name
 
 
 def stars(score):
@@ -1016,14 +1055,7 @@ def build_article(d, kind, now, keep=None, ai=None, final=True, text=None, log=p
         gaps.append("oyuncu")
         out.append("<p>Oyuncu bilgisi henüz yayınlanmadı.</p>")
 
-    out.append(
-        '<div style="margin:28px 0 0;padding:13px 15px;border-top:1px solid #e6ebf2;'
-        'color:#7a8495;font-size:11px;line-height:1.6;">'
-        'Film bilgileri ve görseller The Movie Database (TMDB) verilerinden derlenmiştir. '
-        '<a href="https://www.themoviedb.org/" rel="noopener noreferrer" target="_blank" '
-        'style="color:#526b92;text-decoration:underline;">TMDB</a> bağımsız bir veri kaynağıdır; '
-        'bu ürün TMDB API’sini kullanır; TMDB tarafından onaylanmamış veya sertifikalandırılmamıştır.</div>'
-    )
+    out.append("<blockquote><p><i>Film bilgileri ve görseller The Movie Database (TMDB) verilerinden derlenmiştir.</i></p></blockquote>")
     out.append('</div>')
     body = "\n".join(out) + "\n"
 
