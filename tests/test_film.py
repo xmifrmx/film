@@ -166,7 +166,7 @@ class TestArticle(unittest.TestCase):
         self.assertIn("Slogan &lt;x&gt;", body)                                                    # kaçışlı
         for banned in ("Puan Ver", "İzledim", "Favorilerim", "Yorum"):
             self.assertNotIn(banned, body)
-        self.assertIn("TMDB API’sini kullanır", body)                                      # kaynak bildirimi
+        self.assertIn("<blockquote><p><i>Film bilgileri ve görseller The Movie Database (TMDB) verilerinden derlenmiştir.</i></p></blockquote>", body)   # kaynak bildirimi
         self.assertNotIn("yapay zekâ desteğiyle", body)
         self.assertEqual(rec["gaps"], [])
         self.assertEqual(rec["id"], "film-7")
@@ -582,7 +582,7 @@ class TestAiArticle(unittest.TestCase):
         self.assertIn("Fotoğraf bulunmuyor", body)                                           # fotoğrafsız oyuncu
         self.assertEqual(rec["text"]["lead"], GOOD["lead"])
         self.assertEqual(rec["description"], GOOD["meta"])
-        self.assertEqual(rec["title"], "Biz Masal Olsak güvenin peşinde bir komedi")
+        self.assertEqual(rec["title"], "Biz Masal Olsak güvenin peşinde bir komedi fragman ve konusu")
         self.assertEqual(rec["image"]["width"], 1280)
         self.assertEqual(rec["thumb"]["url"], "https://image.tmdb.org/t/p/w500/p7.jpg")
         self.assertNotIn("yapay zekâ desteğiyle", body)
@@ -809,18 +809,20 @@ class TestSeoTitle(unittest.TestCase):
 
     def test_title_format_and_case(self):
         self.assertEqual(f.title_case_tr("içinde kalan ve ışık"), "İçinde Kalan ve Işık")
-        self.assertEqual(f.seo_title(self.facts(), "kayıp bir haritanın peşinde"), "Biz Masal Olsak kayıp bir haritanın peşinde")
+        self.assertEqual(f.seo_title(self.facts(), "kayıp bir haritanın peşinde"), "Biz Masal Olsak kayıp bir haritanın peşinde fragman konusu")
         t = f.seo_title(self.facts(), "güvenin peşinde bir komedi")
         self.assertLessEqual(len(t), 60)
         self.assertFalse(set(t) & set(":()|!?–0123456789"))                # kalıp işaretler/rakam yok
 
     def test_fallback_and_long_names(self):
-        self.assertEqual(f.seo_title(self.facts(), ""), "Biz Masal Olsak Filmi")
-        long = "Çok Uzun Bir Film Adı Ki Kanca İçin Yer Kalmıyor Hiç"        # kanca sığmaz
+        self.assertEqual(f.seo_title(self.facts(), ""), "Biz Masal Olsak vizyonda fragman konusu ve oyuncu kadrosu")
+        long = "Çok Uzun Bir Film Adı Ki Kanca İçin Yer Kalmıyor Hiç"        # 51 karakter: kanca sığmaz
         ff = self.facts(long)
         self.assertLess(ff["hook_room"], f.HOOK_MIN)
-        self.assertEqual(f.seo_title(ff, "güvenin peşinde bir komedi"), long + " Filmi")
-        self.assertEqual(f.seo_title(self.facts("Gece Filmi"), ""), "Gece Filmi")           # ad zaten 'Filmi' ile bitiyor
+        st = f.seo_title(ff, "güvenin peşinde bir komedi")
+        self.assertTrue(st.startswith(long) and 50 <= len(st) <= 60, st)               # ad kesilmez, aralık korunur
+        very_long = "Bu Film Adı Gerçekten Çok Ama Çok Uzun Olduğu İçin Hiçbir Kanca Sığmaz"     # >60: olduğu gibi kalır
+        self.assertEqual(f.seo_title(self.facts(very_long), ""), very_long)
 
     def test_hook_rules(self):
         facts = self.facts()
@@ -857,29 +859,36 @@ class TestSeoTitle(unittest.TestCase):
         root = tempfile.mkdtemp()
         api = FakeApi({"now_playing": [1]}, {1: rich(1)})
         f.run(root=root, api=api, now=NOW, ai=FakeAi(), log=lambda *a: None)
-        x = open(os.path.join(root, "rss.xml"), encoding="utf-8").read()
+        with open(os.path.join(root, "rss.xml"), encoding="utf-8") as fh:
+            x = fh.read()
         for needle in ("<title>Biz Masal Olsak</title>",
-                       "<wpr:seoTitle>Biz Masal Olsak güvenin peşinde bir komedi</wpr:seoTitle>",
+                       "<wpr:seoTitle>Biz Masal Olsak güvenin peşinde bir komedi fragman ve konusu</wpr:seoTitle>",
                        "<wpr:focusKeyword>Biz Masal Olsak</wpr:focusKeyword>", "<wpr:metaDescription>Biz Masal Olsak,", "xmlns:wpr="):
             self.assertIn(needle, x)
         ET.fromstring(x.encode("utf-8"))
 
 
 class TestSeoTitleStatus(unittest.TestCase):
-    """Başlık: 'Film Adı çıkıyor / vizyonda' — araya ya da sona işaret/sembol girmez, Türkçe karakter korunur."""
+    """SEO başlığı: 50–60 karakter, 'Film Adı çıkıyor/vizyonda ...'; araya ya da sona işaret girmez, Türkçe karakter korunur."""
 
-    def facts(self, title, rd, kind):
-        d = rich(7, title=title, original_title=title, release_date=rd, release_dates={"results": []})
+    def facts(self, title, rd, kind, **kw):
+        d = rich(7, title=title, original_title=title, release_date=rd, release_dates={"results": []}, **kw)
         return f.film_facts(d, kind, NOW)
 
-    def title(self, title, rd, kind):
-        ff = self.facts(title, rd, kind)
+    def title(self, title, rd, kind, **kw):
+        ff = self.facts(title, rd, kind, **kw)
         return f.seo_title(ff, f.fallback_hook(ff))
 
-    def test_exact_examples(self):
-        self.assertEqual(self.title("Rafadan Tayfa: Gordion", "2026-12-25", "upcoming"), "Rafadan Tayfa: Gordion çıkıyor")
-        self.assertEqual(self.title("Rafadan Tayfa: Gordion", "2026-11-13", "now_playing"), "Rafadan Tayfa: Gordion vizyonda")
-        self.assertEqual(self.title("Işıklar Sönmeden", "2026-12-25", "upcoming"), "Işıklar Sönmeden çıkıyor")
+    def test_exact_examples_and_range(self):
+        self.assertEqual(self.title("Rafadan Tayfa: Gordion", "2026-12-25", "upcoming"),
+                         "Rafadan Tayfa: Gordion çıkıyor fragman konusu ve oyuncuları")
+        self.assertEqual(self.title("Rafadan Tayfa: Gordion", "2026-11-13", "now_playing"),
+                         "Rafadan Tayfa: Gordion vizyonda fragman konusu ve oyuncuları")
+        for t in ("Sapık", "Tren", "Işıklar Sönmeden", "Mutter: Bir Annenin Hatıra Defteri", "Çakallarla Dans 8: Şututgart Çıkarması"):
+            for rd, kind in (("2026-12-25", "upcoming"), ("2026-11-13", "now_playing")):
+                st = self.title(t, rd, kind)
+                self.assertTrue(50 <= len(st) <= 60, (len(st), st))
+                self.assertTrue(st.startswith(t) and st[-1].isalpha(), st)
 
     def test_status_follows_release_date_or_list(self):
         self.assertTrue(self.facts("A", "2026-12-25", "now_playing")["upcoming"])           # tarih gelecekte
@@ -888,22 +897,39 @@ class TestSeoTitleStatus(unittest.TestCase):
         self.assertTrue(f.film_facts(d, "upcoming", NOW)["upcoming"])                       # tarih yok: liste belirler
         self.assertFalse(f.film_facts(d, "now_playing", NOW)["upcoming"])
 
+    def test_title_mentions_only_what_the_article_has(self):
+        ff = self.facts("Gece Yarısı Treni", "2026-11-01", "now_playing")
+        self.assertTrue(ff["has_trailer"] and ff["has_cast"])
+        ff["has_trailer"] = False
+        self.assertNotIn("fragman", f.seo_title(ff, "vizyonda"))
+        ff["has_cast"] = False
+        st = f.seo_title(ff, "vizyonda")
+        self.assertNotIn("fragman", st); self.assertNotIn("oyuncu", st)
+
     def test_no_symbols_added_and_clean_ends(self):
-        self.assertEqual(self.title("thehouseseat - Sana Bir Sır Vereceğim", "2026-11-01", "now_playing"),
-                         "thehouseseat Sana Bir Sır Vereceğim vizyonda")
-        self.assertEqual(self.title("Sapık?", "2026-11-01", "now_playing"), "Sapık vizyonda")
-        self.assertEqual(self.title("Dune: Çöl Gezegeni - Bölüm Üç", "2026-12-30", "upcoming"), "Dune: Çöl Gezegeni Bölüm Üç çıkıyor")
+        st = self.title("thehouseseat - Sana Bir Sır Vereceğim", "2026-11-01", "now_playing")
+        self.assertTrue(st.startswith("thehouseseat Sana Bir Sır Vereceğim vizyonda") and 50 <= len(st) <= 60, st)
+        self.assertTrue(self.title("Sapık?", "2026-11-01", "now_playing").startswith("Sapık filmi vizyonda"))
+        self.assertTrue(self.title("Dune: Çöl Gezegeni - Bölüm Üç", "2026-12-30", "upcoming").startswith("Dune: Çöl Gezegeni Bölüm Üç çıkıyor"))
         for t in ("Ben, Rocky", "Orta Doğu'da Bir Zamanlar", "Çakallarla Dans 8: Şututgart Çıkarması"):
             st = self.title(t, "2026-12-30", "upcoming")
-            self.assertTrue(st.startswith(t) and st.endswith(" çıkıyor"), st)               # adın kendi noktalaması korunur
+            self.assertTrue(st.startswith(t), st)                                           # adın kendi noktalaması korunur
             self.assertNotIn(" - ", st)
-            self.assertTrue(st[-1].isalpha())
+            self.assertTrue(st[-1].isalpha(), st)
+            self.assertFalse(set(st[len(t):]) & set(",;:|!?-–—()0123456789"), st)           # eklenen kısımda işaret yok
 
-    def test_long_name_falls_back_without_cutting(self):
-        long = "Işıklar İçinde Kalan Ğ Ş Ö Ü Ç Çok Uzun Film Adı Burada"
-        st = self.title(long, "2026-12-25", "upcoming")
-        self.assertEqual(st, long)                                                          # sığmayan kanca kesilmez
-        self.assertLessEqual(len(st), 60)
+    def test_no_duplicated_film_word(self):
+        for n in ("Gece Filmi", "Aşk Dede Filmi", "Kısa Film"):
+            for rd, kind in (("2026-12-25", "upcoming"), ("2026-11-13", "now_playing")):
+                st = f.tlower(self.title(n, rd, kind))
+                self.assertNotIn("filmi filmi", st)
+                self.assertNotIn("film filmi", st)
+
+    def test_long_names_never_cut(self):
+        n55 = "Işıklar İçinde Kalan Ğ Ş Ö Ü Ç Çok Uzun Film Adı Burada"
+        self.assertEqual(self.title(n55, "2026-12-25", "upcoming"), n55)                    # 55 karakter: zaten aralıkta
+        n70 = n55 + " Ve Devamı Da Var"
+        self.assertEqual(self.title(n70, "2026-12-25", "upcoming"), n70)                    # >60: kesilmez
 
 
 class TestEnglishOverviewFallback(Base):
@@ -956,7 +982,7 @@ class TestRuleBasedEditorial(unittest.TestCase):
         self.assertIn("Biz Masal Olsak", t["lead"])
         self.assertEqual(len(t["review"]), 3)
         self.assertEqual(t["hook"], "vizyonda")
-        self.assertEqual(f.seo_title(facts, t["hook"]), "Biz Masal Olsak vizyonda")
+        self.assertEqual(f.seo_title(facts, t["hook"]), "Biz Masal Olsak vizyonda fragman konusu ve oyuncu kadrosu")
         self.assertTrue(100 <= len(t["meta"]) <= 155 and "Biz Masal Olsak" in t["meta"])
         self.assertIn("Tür: komedi ve dram", t["highlights"])
         self.assertIn("için uygun bir seçim", t["audience"])
